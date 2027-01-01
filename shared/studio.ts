@@ -206,6 +206,15 @@ export const readSpaceOverviewRpc = defineRpc({
         contentPreview: z.string(),
       }),
     ),
+    repoBindings: z.array(
+      z.object({
+        id: z.string(),
+        repoSlug: z.string(),
+        localPath: z.string(),
+        defaultBranch: z.string(),
+        deliveryAdapter: z.string(),
+      }),
+    ),
     todos: z.array(
       z.object({
         id: z.string(),
@@ -305,6 +314,118 @@ export const createSpaceTodoRpc = defineRpc({
     id: z.string(),
     title: z.string(),
     status: z.string(),
+  }),
+});
+
+export const bindProjectRepoRpc = defineRpc({
+  name: "studio.projects.bind_repo",
+  input: z.object({
+    id: z.string().min(1).default("repo-primary"),
+    spaceId: z.string().min(1),
+    projectId: z.string().min(1),
+    repoSlug: z.string().min(1),
+    localPath: z.string().min(1),
+    defaultBranch: z.string().min(1).default("main"),
+    deliveryAdapter: z.enum(["direct_merge", "github_pr", "gitea_pr"]).default("direct_merge"),
+  }),
+  output: z.object({
+    id: z.string(),
+    repoSlug: z.string(),
+    localPath: z.string(),
+    defaultBranch: z.string(),
+  }),
+});
+
+export const realRunSnapshotSchema = z.object({
+  runId: z.string(),
+  spaceId: z.string(),
+  projectId: z.string(),
+  milestoneId: z.string(),
+  repoBindingId: z.string(),
+  worktreeId: z.string(),
+  worktreePath: z.string(),
+  branchName: z.string(),
+  baseSha: z.string(),
+  candidateSha: z.string().nullable(),
+  candidateManifestHash: z.string().nullable(),
+  fencingToken: z.number().int(),
+  agentId: z.string().nullable(),
+  provider: z.string(),
+  stage: z.enum([
+    "worktree",
+    "coding",
+    "verifying",
+    "preview",
+    "awaiting_decision",
+    "delivered",
+    "failed",
+  ]),
+  status: z.enum(["running", "completed", "failed"]),
+  changedFiles: z.array(z.string()),
+  previewUrl: z.string().nullable(),
+  previewPort: z.number().int().nullable(),
+  briefId: z.string().nullable(),
+  passedArtifacts: z.number().int().nonnegative(),
+  failedArtifacts: z.number().int().nonnegative(),
+  error: z.string().nullable(),
+  startedAt: z.string(),
+  updatedAt: z.string(),
+});
+export type RealRunSnapshotDto = z.infer<typeof realRunSnapshotSchema>;
+
+export const dispatchRealMilestoneRpc = defineRpc({
+  name: "studio.execution.dispatch_real",
+  input: z.object({
+    spaceId: z.string().min(1),
+    projectId: z.string().min(1),
+    milestoneId: z.string().min(1),
+    authorityUserId: z.string().min(1).default("studio-operator"),
+    provider: z.string().min(1).default("codex/gpt-6-luna"),
+    modeId: z.string().optional(),
+    thinkingOptionId: z.string().optional(),
+    taskPrompt: z.string().optional(),
+    lintCommand: z.string().optional(),
+    testCommand: z.string().optional(),
+    agentTimeoutMs: z.number().int().positive().optional(),
+  }),
+  output: realRunSnapshotSchema,
+});
+
+export const readRealRunRpc = defineRpc({
+  name: "studio.execution.read_run",
+  input: z.object({
+    spaceId: z.string().min(1),
+    runId: z.string().min(1),
+  }),
+  output: z.object({
+    run: realRunSnapshotSchema.nullable(),
+  }),
+});
+
+export const listRealRunsRpc = defineRpc({
+  name: "studio.execution.list_runs",
+  input: z.object({
+    spaceId: z.string().min(1),
+  }),
+  output: z.object({
+    runs: z.array(realRunSnapshotSchema),
+  }),
+});
+
+export const shipApprovedMergeRpc = defineRpc({
+  name: "studio.delivery.ship_merge",
+  input: z.object({
+    spaceId: z.string().min(1),
+    runId: z.string().min(1),
+    principalId: z.string().min(1).default("studio-operator"),
+    grantExplicitDeliveryAuth: z.boolean().default(true),
+  }),
+  output: z.object({
+    delivered: z.boolean(),
+    reason: z.string(),
+    mergedCommitSha: z.string().nullable(),
+    worktreeCleaned: z.boolean(),
+    agentArchived: z.boolean(),
   }),
 });
 

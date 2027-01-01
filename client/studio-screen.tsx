@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   approveBriefRpc,
+  bindProjectRepoRpc,
   type BotSummary,
   createProjectRpc,
   createSpaceBotRpc,
@@ -15,15 +16,19 @@ import {
   createSpaceTodoRpc,
   type DecisionInboxSummary,
   type DecisionVerdict,
+  dispatchRealMilestoneRpc,
   freezeRevisionRpc,
   listPendingBriefsRpc,
+  listRealRunsRpc,
   listSpaceBotsRpc,
   listSpacesRpc,
   type PipelineProfile,
   readSpaceOverviewRpc,
   readStudioStatus,
+  type RealRunSnapshotDto,
   runMilestoneCheckAndBriefRpc,
   saveDraftDocRpc,
+  shipApprovedMergeRpc,
   type SpaceSummary,
   STUDIO_SCREEN_ID,
   type StudioStatus,
@@ -54,6 +59,13 @@ interface SpaceOverviewState {
     previewManifestHash: string | null;
   }>;
   documents: PlanDesignDocSummary[];
+  repoBindings: Array<{
+    id: string;
+    repoSlug: string;
+    localPath: string;
+    defaultBranch: string;
+    deliveryAdapter: string;
+  }>;
   todos: Array<{ id: string; title: string; status: string }>;
   pendingDraftProposalCount: number;
   openAlertCount: number;
@@ -126,6 +138,10 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const callSaveDraftDoc = useRpc(saveDraftDocRpc);
   const callFreezeRevision = useRpc(freezeRevisionRpc);
   const callRunCheckAndBrief = useRpc(runMilestoneCheckAndBriefRpc);
+  const callBindRepo = useRpc(bindProjectRepoRpc);
+  const callDispatchReal = useRpc(dispatchRealMilestoneRpc);
+  const fetchRealRuns = useRpc(listRealRunsRpc);
+  const callShipMerge = useRpc(shipApprovedMergeRpc);
   const callApproveBrief = useRpc(approveBriefRpc);
   const callCreateTodo = useRpc(createSpaceTodoRpc);
 
@@ -136,6 +152,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const [bots, setBots] = useState<BotSummary[]>([]);
   const [pendingBriefs, setPendingBriefs] = useState<DecisionInboxSummary[]>([]);
   const [overview, setOverview] = useState<SpaceOverviewState | null>(null);
+  const [realRuns, setRealRuns] = useState<RealRunSnapshotDto[]>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   // Interactive form inputs
@@ -144,6 +161,9 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const [newBotName, setNewBotName] = useState("");
   const [newBotTemplateId, setNewBotTemplateId] = useState("orchestrator");
   const [newProjectTitle, setNewProjectTitle] = useState("");
+  const [repoLocalPath, setRepoLocalPath] = useState("");
+  const [repoDefaultBranch, setRepoDefaultBranch] = useState("main");
+  const [agentProvider, setAgentProvider] = useState("codex/gpt-6-luna");
   const [draftDocContent, setDraftDocContent] = useState("");
   const [newTodoTitle, setNewTodoTitle] = useState("");
 
@@ -153,17 +173,20 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       return Promise.all([
         fetchBots({ spaceId, includeHidden: false }),
         fetchOverview({ spaceId }),
+        fetchRealRuns({ spaceId }),
       ])
-        .then(([botRes, overviewRes]) => {
+        .then(([botRes, overviewRes, runsRes]) => {
           setBots(botRes.bots);
           setOverview(overviewRes);
+          setRealRuns(runsRes.runs);
         })
         .catch(() => {
           setBots([]);
           setOverview(null);
+          setRealRuns([]);
         });
     },
-    [fetchBots, fetchOverview],
+    [fetchBots, fetchOverview, fetchRealRuns],
   );
 
   const refreshGlobal = useCallback(
@@ -194,7 +217,17 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const activeSpace = spaces.find((s) => s.id === selectedSpaceId) ?? null;
   const visibleBots = activeSpace ? bots : [];
   const visibleOverview = activeSpace ? overview : null;
+  const visibleRealRuns = activeSpace ? realRuns : [];
+  const hasRunningRealRun = visibleRealRuns.some((r) => r.status === "running");
   const currentSurface = SURFACES.find((item) => item.id === activeSurface) ?? SURFACES[0];
+
+  useEffect(() => {
+    if (!selectedSpaceId || !hasRunningRealRun) return;
+    const timer = setInterval(() => {
+      void Promise.all([refreshGlobal(selectedSpaceId), refreshSpace(selectedSpaceId)]);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [hasRunningRealRun, refreshGlobal, refreshSpace, selectedSpaceId]);
 
   const handleCreateSpace = useCallback(() => {
     const trimmed = newSpaceName.trim();
@@ -347,6 +380,81 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         });
     },
     [activeSpace, callRunCheckAndBrief, refreshGlobal, refreshSpace, visibleOverview],
+  );
+
+  const handleBindRepo = useCallback(() => {
+    if (!activeSpace || !visibleOverview?.projectId) return;
+    const trimmed = repoLocalPath.trim();
+    if (!trimmed) {
+      setFeedback("Enter a local Git repository path first.");
+      return;
+    }
+    const slug = trimmed.split("/").filter(Boolean).pop() ?? "primary-repo";
+    void callBindRepo({
+      id: "repo-primary",
+      spaceId: activeSpace.id,
+      projectId: visibleOverview.projectId,
+      repoSlug: slug,
+      localPath: trimmed,
+      defaultBranch: repoDefaultBranch.trim() || "main",
+      deliveryAdapter: "direct_merge",
+    })
+      .then((bound) => {
+        setFeedback(`Bound Git repo "${bound.repoSlug}" (${bound.defaultBranch}).`);
+        return refreshSpace(activeSpace.id);
+      })
+      .catch((error: unknown) => {
+        setFeedback(error instanceof Error ? error.message : String(error));
+      });
+  }, [activeSpace, callBindRepo, refreshSpace, repoDefaultBranch, repoLocalPath, visibleOverview]);
+
+  const handleDispatchReal = useCallback(
+    (milestoneId: string) => {
+      if (!activeSpace || !visibleOverview?.projectId) return;
+      void callDispatchReal({
+        spaceId: activeSpace.id,
+        projectId: visibleOverview.projectId,
+        milestoneId,
+        authorityUserId: "studio-operator",
+        provider: agentProvider.trim() || "codex/gpt-6-luna",
+        modeId: "full-access",
+        thinkingOptionId: "low",
+      })
+        .then((run) => {
+          setFeedback(
+            `Dispatched real agent ${run.agentId ?? "pending"} in worktree branch ${run.branchName}.`,
+          );
+          return Promise.all([refreshGlobal(activeSpace.id), refreshSpace(activeSpace.id)]);
+        })
+        .catch((error: unknown) => {
+          setFeedback(error instanceof Error ? error.message : String(error));
+        });
+    },
+    [activeSpace, agentProvider, callDispatchReal, refreshGlobal, refreshSpace, visibleOverview],
+  );
+
+  const handleShipMerge = useCallback(
+    (runId: string) => {
+      if (!activeSpace) return;
+      void callShipMerge({
+        spaceId: activeSpace.id,
+        runId,
+        principalId: "studio-operator",
+        grantExplicitDeliveryAuth: true,
+      })
+        .then((res) => {
+          setFeedback(
+            res.delivered
+              ? `Delivered merge ${res.mergedCommitSha?.slice(0, 12) ?? ""} (worktree cleaned: ${res.worktreeCleaned}).`
+              : `Delivery blocked: ${res.reason}`,
+          );
+          return Promise.all([refreshGlobal(activeSpace.id), refreshSpace(activeSpace.id)]);
+        })
+        .catch((error: unknown) => {
+          setFeedback(error instanceof Error ? error.message : String(error));
+        });
+    },
+    [activeSpace, callShipMerge, refreshGlobal, refreshSpace],
   );
 
   const handleDecide = useCallback(
@@ -687,6 +795,33 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
                       <Text style={styles.tabLabel}>Freeze ProjectRevision</Text>
                     </Pressable>
                   </View>
+                  <Text style={[styles.cardTitle, { marginTop: 12 }]}>
+                    Bound Repositories ({visibleOverview.repoBindings.length})
+                  </Text>
+                  {visibleOverview.repoBindings.map((repo) => (
+                    <Text key={repo.id} style={styles.cardBody}>
+                      • {repo.repoSlug} ({repo.defaultBranch}, {repo.deliveryAdapter})
+                    </Text>
+                  ))}
+                  <TextInput
+                    value={repoLocalPath}
+                    onChangeText={setRepoLocalPath}
+                    placeholder="Local Git repository path"
+                    placeholderTextColor={theme.colors.foregroundMuted}
+                    style={styles.input}
+                  />
+                  <TextInput
+                    value={repoDefaultBranch}
+                    onChangeText={setRepoDefaultBranch}
+                    placeholder="Default branch (main)"
+                    placeholderTextColor={theme.colors.foregroundMuted}
+                    style={styles.input}
+                  />
+                  <View style={styles.btnRow}>
+                    <Pressable onPress={handleBindRepo} style={styles.tab}>
+                      <Text style={styles.tabLabel}>Bind Git Repository</Text>
+                    </Pressable>
+                  </View>
                 </View>
               )}
             </View>
@@ -705,6 +840,13 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
               ? `Active Project: ${visibleOverview.projectTitle} (Baseline ${visibleOverview.executionBaselineRevisionId ?? "unfrozen"})`
               : "Freeze a ProjectRevision in Plan & Design to populate Milestones."}
           </Text>
+          <TextInput
+            value={agentProvider}
+            onChangeText={setAgentProvider}
+            placeholder="Coding agent provider/model (e.g. codex/gpt-6-luna)"
+            placeholderTextColor={theme.colors.foregroundMuted}
+            style={styles.input}
+          />
           {(visibleOverview?.milestones ?? []).map((ms) => (
             <View key={ms.id} style={styles.card}>
               <Text style={styles.cardTitle}>
@@ -715,14 +857,45 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
               </Text>
               <View style={styles.btnRow}>
                 <Pressable
-                  onPress={() => handleRunMilestoneCheck(ms.id)}
+                  onPress={() => handleDispatchReal(ms.id)}
                   style={styles.primaryBtn}
                 >
                   <Text style={styles.primaryBtnText}>
-                    Run Guardrails & Queue Decision Brief
+                    Dispatch Real Agent in Worktree
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => handleRunMilestoneCheck(ms.id)}
+                  style={styles.tab}
+                >
+                  <Text style={styles.tabLabel}>
+                    Quick Runner Check
                   </Text>
                 </Pressable>
               </View>
+            </View>
+          ))}
+          {visibleRealRuns.map((run) => (
+            <View key={run.runId} style={styles.card}>
+              <Text style={styles.cardTitle}>
+                Run {run.runId} [{run.stage}] · {run.provider}
+              </Text>
+              <Text style={styles.cardBody}>
+                Branch: {run.branchName} · Commit: {run.candidateSha ? run.candidateSha.slice(0, 12) : "pending"}
+              </Text>
+              <Text style={styles.cardBody}>
+                Preview: {run.previewUrl ?? "none"} · Changed files: {run.changedFiles.length}
+              </Text>
+              {run.error ? <Text style={styles.cardBody}>Error: {run.error}</Text> : null}
+              {run.stage === "awaiting_decision" ? (
+                <View style={styles.btnRow}>
+                  <Pressable onPress={() => handleShipMerge(run.runId)} style={styles.primaryBtn}>
+                    <Text style={styles.primaryBtnText}>
+                      Ship Approved Merge & Clean Worktree
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
             </View>
           ))}
         </View>

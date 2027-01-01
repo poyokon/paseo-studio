@@ -8,12 +8,14 @@ import {
 } from "./server/delivery/preview-and-release";
 import { startMilestoneExecution } from "./server/orchestration/factory";
 import { approveDecisionBrief, claimExecutionRun } from "./server/orchestration/idempotency";
+import { StudioRealExecutor } from "./server/orchestration/real-executor";
 import { listDraftProposals } from "./server/projects/docs-sync";
 import {
   createDraftDocumentVersion,
   createProject,
   freezeProjectRevision,
   listLatestProjectDocuments,
+  listProjectRepoBindings,
 } from "./server/projects/service";
 import { runCandidateDeterministicGate } from "./server/qa/gates";
 import { StudioRuntime } from "./server/runtime/lifecycle";
@@ -21,19 +23,24 @@ import { createSpace, listAuthorizedSpaces, setSpacePaused } from "./server/spac
 import { createTodo, listScopedTodos } from "./server/tools/personal-tools";
 import {
   approveBriefRpc,
+  bindProjectRepoRpc,
   createProjectRpc,
   createSpaceBotRpc,
   createSpaceRpc,
   createSpaceTodoRpc,
   type DecisionInboxSummary,
+  dispatchRealMilestoneRpc,
   freezeRevisionRpc,
   listPendingBriefsRpc,
+  listRealRunsRpc,
   listSpaceBotsRpc,
   listSpacesRpc,
+  readRealRunRpc,
   readSpaceOverviewRpc,
   readStudioStatus,
   runMilestoneCheckAndBriefRpc,
   saveDraftDocRpc,
+  shipApprovedMergeRpc,
   submitStudioJob,
   toggleSpacePausedRpc,
 } from "./shared/studio";
@@ -42,6 +49,10 @@ export default function contribute(server: PluginServerContext) {
   const runtime = new StudioRuntime({
     dbPath: join(server.dataDir, "studio.db"),
     hostId: server.host.id,
+  });
+  const realExecutor = new StudioRealExecutor({
+    studioDb: runtime.studioDb,
+    worktreesBaseDir: join(server.dataDir, "worktrees"),
   });
 
   server.handle(readStudioStatus, () => runtime.readStatus());
@@ -261,6 +272,22 @@ export default function contribute(server: PluginServerContext) {
     return { id: todo.id, title: todo.title, status: todo.status };
   });
 
+  server.handle(bindProjectRepoRpc, (input) => realExecutor.bindProjectRepository(input));
+
+  server.handle(dispatchRealMilestoneRpc, (input) =>
+    realExecutor.dispatchMilestoneExecution(server.paseo, input),
+  );
+
+  server.handle(readRealRunRpc, ({ spaceId, runId }) => ({
+    run: realExecutor.getRun(spaceId, runId),
+  }));
+
+  server.handle(listRealRunsRpc, ({ spaceId }) => ({
+    runs: realExecutor.listRunsForSpace(spaceId),
+  }));
+
+  server.handle(shipApprovedMergeRpc, (input) => realExecutor.shipApprovedLocalMerge(input));
+
   server.handle(listPendingBriefsRpc, ({ spaceId }) => {
     const allowedSpaces = spaceId
       ? listAuthorizedSpaces(runtime.studioDb, { allowedSpaceIds: [spaceId] })
@@ -379,6 +406,16 @@ export default function contribute(server: PluginServerContext) {
         )
       : [];
 
+    const repoBindings = project
+      ? listProjectRepoBindings(runtime.studioDb, { spaceId, projectId: project.id }).map((b) => ({
+          id: b.id,
+          repoSlug: b.repoSlug,
+          localPath: b.localPath,
+          defaultBranch: b.defaultBranch,
+          deliveryAdapter: b.deliveryAdapter,
+        }))
+      : [];
+
     const pendingProposals = project
       ? listDraftProposals(runtime.studioDb, { spaceId, projectId: project.id }).filter(
           (p) => p.status === "pending",
@@ -412,6 +449,7 @@ export default function contribute(server: PluginServerContext) {
       executionBaselineRevisionId: project?.execution_baseline_revision_id ?? null,
       milestones,
       documents: docs,
+      repoBindings,
       todos,
       pendingDraftProposalCount: pendingProposals,
       openAlertCount: Number(alertRow.c ?? 0),
@@ -419,7 +457,8 @@ export default function contribute(server: PluginServerContext) {
     };
   });
 
-  return () => {
+  return async () => {
+    await realExecutor.close();
     runtime.close();
   };
 }
