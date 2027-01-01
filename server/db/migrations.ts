@@ -382,6 +382,66 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 3,
+    name: "m2_projects_docs_revisions",
+    up(db) {
+      db.exec(`
+        CREATE TABLE project_repo_bindings (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          repo_slug TEXT NOT NULL,
+          local_path TEXT NOT NULL,
+          default_branch TEXT NOT NULL DEFAULT 'main',
+          delivery_adapter TEXT NOT NULL CHECK (delivery_adapter IN ('direct_merge', 'github_pr', 'gitea_pr')),
+          export_docs_enabled INTEGER NOT NULL DEFAULT 0 CHECK (export_docs_enabled IN (0, 1)),
+          export_docs_path TEXT,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id, project_id) REFERENCES projects(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE project_doc_draft_proposals (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          doc_kind TEXT NOT NULL CHECK (doc_kind IN ('overview', 'architecture', 'adr', 'lint_contract', 'acceptance')),
+          source TEXT NOT NULL CHECK (source IN ('repo_drift', 'design_learning', 'human')),
+          source_ref TEXT NOT NULL,
+          proposed_content TEXT NOT NULL,
+          proposed_content_hash TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'rejected')),
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id, project_id) REFERENCES projects(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE project_cross_checks (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          target_doc_manifest_hash TEXT NOT NULL,
+          reviewer_a_model TEXT NOT NULL,
+          reviewer_b_model TEXT NOT NULL,
+          dual_model_verified INTEGER NOT NULL CHECK (dual_model_verified IN (0, 1)),
+          findings_json TEXT NOT NULL,
+          decision_brief_id TEXT,
+          verdict TEXT NOT NULL CHECK (verdict IN ('ready_to_freeze', 'needs_revision')),
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id, project_id) REFERENCES projects(space_id, id) ON DELETE CASCADE
+        );
+      `);
+    },
+    down(db) {
+      db.exec(`
+        DROP TABLE IF EXISTS project_cross_checks;
+        DROP TABLE IF EXISTS project_doc_draft_proposals;
+        DROP TABLE IF EXISTS project_repo_bindings;
+      `);
+    },
+  },
 ];
 
 function ensureMigrationsTable(db: DatabaseSync): void {
