@@ -1,5 +1,4 @@
 import { parseQuickChoicesCard, parseRichReplyCard } from "../../shared/cards";
-import { evaluateAuthorization } from "../auth/grants";
 import type { StudioDatabase } from "../db/client";
 import { assertSpaceOperational } from "../spaces/service";
 import { getBotIdentity, isBotAllowedForProject } from "./identity";
@@ -46,19 +45,6 @@ export interface BotDelegationRecord {
   updatedAt: string;
 }
 
-export interface BotRoutineRecord {
-  id: string;
-  spaceId: string;
-  botId: string;
-  name: string;
-  scheduleExpr: string;
-  prompt: string;
-  readOnly: true;
-  enabled: boolean;
-  lastRunAt: string | null;
-  createdAt: string;
-}
-
 interface RawThreadRow {
   id: string;
   space_id: string;
@@ -97,19 +83,6 @@ interface RawDelegationRow {
   request_id: string;
   created_at: string;
   updated_at: string;
-}
-
-interface RawRoutineRow {
-  id: string;
-  space_id: string;
-  bot_id: string;
-  name: string;
-  schedule_expr: string;
-  prompt: string;
-  read_only: number;
-  enabled: number;
-  last_run_at: string | null;
-  created_at: string;
 }
 
 function mapThread(row: RawThreadRow): BotThreadRecord {
@@ -198,30 +171,6 @@ export function createBotThread(
     .prepare("SELECT * FROM bot_threads WHERE space_id = ? AND id = ?")
     .get(input.spaceId, input.id) as unknown as RawThreadRow;
   return mapThread(row);
-}
-
-/**
- * Adopts an existing external thread into a Space/Bot (#07) without elevating Bot permissions.
- */
-export function adoptBotThread(
-  studioDb: StudioDatabase,
-  input: {
-    id: string;
-    spaceId: string;
-    botId: string;
-    projectId?: string | null;
-    title: string;
-    sourceThreadId: string;
-  },
-): BotThreadRecord {
-  return createBotThread(studioDb, {
-    id: input.id,
-    spaceId: input.spaceId,
-    botId: input.botId,
-    projectId: input.projectId ?? null,
-    title: input.title,
-    adoptedFromThreadId: input.sourceThreadId,
-  });
 }
 
 export function appendBotMessage(
@@ -394,44 +343,6 @@ export function getProjectHandoff(
 }
 
 /**
- * Verifies that a successor thread still holds live write authorization at `authVersionBound`.
- * Inheriting a handoff grants readonly visibility only; writes always re-verify live grants.
- */
-export async function verifyHandoffWriteAuthorization(
-  studioDb: StudioDatabase,
-  params: {
-    spaceId: string;
-    projectId: string;
-    botId: string;
-    threadId: string;
-    principalId: string;
-    action: string;
-    nowIso?: string;
-  },
-): Promise<{ allowed: boolean; reason: string }> {
-  const handoff = getProjectHandoff(studioDb, {
-    spaceId: params.spaceId,
-    projectId: params.projectId,
-    botId: params.botId,
-  });
-  if (!handoff) {
-    return { allowed: false, reason: "HANDOFF_NOT_FOUND" };
-  }
-  if (handoff.activeThreadId !== params.threadId) {
-    return { allowed: false, reason: "STALE_HANDOFF_THREAD" };
-  }
-  const decision = await evaluateAuthorization(studioDb, {
-    spaceId: params.spaceId,
-    principalId: params.principalId,
-    resourceRef: params.projectId,
-    action: params.action,
-    minAuthVersion: handoff.authVersionBound,
-    nowIso: params.nowIso,
-  });
-  return { allowed: decision.allowed, reason: decision.reason };
-}
-
-/**
  * Intra-space delegation between two Bots belonging to the SAME Space.
  * Cross-space delegation is strictly impossible because both bots are resolved inside `spaceId`.
  */
@@ -534,49 +445,4 @@ export function listSpaceDelegations(
     .prepare("SELECT * FROM bot_delegations WHERE space_id = ? ORDER BY created_at DESC")
     .all(spaceId) as unknown as RawDelegationRow[];
   return rows.map(mapDelegation);
-}
-
-/**
- * Registers a space-scoped read-only routine inspection (write routines are forbidden by schema CHECK).
- */
-export function createReadOnlyRoutine(
-  studioDb: StudioDatabase,
-  input: {
-    id: string;
-    spaceId: string;
-    botId: string;
-    name: string;
-    scheduleExpr: string;
-    prompt: string;
-    nowIso?: string;
-  },
-): BotRoutineRecord {
-  assertSpaceOperational(studioDb, input.spaceId);
-  const bot = getBotIdentity(studioDb, input.spaceId, input.botId);
-  if (!bot) throw new Error(`BOT_NOT_IN_SPACE:${input.spaceId}:${input.botId}`);
-  const now = input.nowIso ?? new Date().toISOString();
-
-  studioDb.db
-    .prepare(
-      `INSERT INTO bot_routines (id, space_id, bot_id, name, schedule_expr, prompt, read_only, enabled, last_run_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 1, 1, NULL, ?)`,
-    )
-    .run(input.id, input.spaceId, input.botId, input.name, input.scheduleExpr, input.prompt, now);
-
-  const row = studioDb.db
-    .prepare("SELECT * FROM bot_routines WHERE space_id = ? AND id = ?")
-    .get(input.spaceId, input.id) as unknown as RawRoutineRow;
-
-  return {
-    id: row.id,
-    spaceId: row.space_id,
-    botId: row.bot_id,
-    name: row.name,
-    scheduleExpr: row.schedule_expr,
-    prompt: row.prompt,
-    readOnly: true,
-    enabled: row.enabled === 1,
-    lastRunAt: row.last_run_at,
-    createdAt: row.created_at,
-  };
 }

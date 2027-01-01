@@ -23,7 +23,7 @@ import { resolvePathWithinRoot } from "../workspaces/selector";
 import {
   evaluateWorktreeCleanup,
   upsertWorktreeInventory,
-} from "../workspaces/worktrees-and-multihost";
+} from "../workspaces/worktrees";
 import { startMilestoneExecution } from "./factory";
 import { claimExecutionRun, recoverInFlightRuns, transitionExecutionRun } from "./idempotency";
 

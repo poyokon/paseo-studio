@@ -6,9 +6,13 @@
 
 - **Multi-Space Isolation (`Space`)**: Strictly isolated workspaces with single-writer host authority (`authorityHostId`), fail-closed persistent authorization (`AuthorizationGrant`), separation of duties, and independent quotas.
 - **Project-Centered Two-Phase Workflow**:
-  - **Plan & Design (Human-in-the-loop)**: Co-create versioned `ProjectDocuments` and `Project -> Milestones -> Issues` trees, run independent cross-checks, and atomically freeze an immutable `ProjectRevision`.
-  - **Build / Test / Deploy (Orchestrator-Centered)**: Delegate execution to a persistent `Orchestrator Agent` backed by hard architectural guardrails, deterministic headless verification, isolated preview channels, and observability feedback.
+  - **Plan & Design (Human-in-the-loop)**: Co-create versioned `ProjectDocuments` and `Project -> Milestones -> Issues` trees with live Bot chat and draft proposals, then atomically freeze an immutable `ProjectRevision`.
+  - **Build / Test / Deploy (Orchestrator-Centered)**: Dispatch a coding agent into an isolated Git worktree, run deterministic lint/test checks, serve a hardened local preview, and merge only after an approved brief and an explicit delivery grant.
 - **Four-Layer Decision Briefs**: Every review converges on Requirements & Authority, Solution & Cost, Observed Verified Behavior (written exclusively by Studio's isolated runner), and an actionable four-way decision (`fix_now` / `ask` / `defer` / `ship`) with optimistic locking.
+
+## Scope
+
+The main branch keeps only the core delivery loop (Project → documents → freeze → worktree run → checks → preview → brief → approve → merge) plus Bot chat, delegation, and handoff. Earlier peripheral modules (credential vault, tool gate, observability, exploratory QA, model ledger, design assets, updater) were removed to keep the surface small; they remain available in Git history. Database tables are unchanged, so existing databases keep working.
 
 ## Project Structure
 

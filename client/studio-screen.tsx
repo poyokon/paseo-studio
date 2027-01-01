@@ -49,7 +49,6 @@ import { BotChatPanel } from "./bot-chat-panel";
 import { DecisionInboxPanel } from "./decision-inbox-panel";
 import { GovernancePanel } from "./governance-panel";
 import {
-  type PlanDesignCrossCheckSummary,
   type PlanDesignDocSummary,
   PlanDesignPanel,
   type PlanDesignProposalSummary,
@@ -87,7 +86,6 @@ interface SpaceOverviewState {
   }>;
   documents: PlanDesignDocSummary[];
   draftProposals: PlanDesignProposalSummary[];
-  crossChecks: PlanDesignCrossCheckSummary[];
   repoBindings: Array<{
     id: string;
     repoSlug: string;
@@ -1059,7 +1057,6 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             executionBaselineRevisionId={visibleOverview?.executionBaselineRevisionId ?? null}
             documents={visibleOverview?.documents ?? []}
             draftProposals={visibleOverview?.draftProposals ?? []}
-            crossChecks={visibleOverview?.crossChecks ?? []}
             pendingDraftProposalCount={visibleOverview?.pendingDraftProposalCount ?? 0}
             onReviewProposal={handleReviewProposal}
             leftPaneChat={

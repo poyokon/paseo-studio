@@ -5,7 +5,6 @@ import { createBotIdentity, listSpaceBots } from "./server/bots/identity";
 import { listSpaceDelegations } from "./server/bots/threads";
 import { approveDecisionBrief } from "./server/orchestration/idempotency";
 import { StudioRealExecutor } from "./server/orchestration/real-executor";
-import { listProjectCrossChecks } from "./server/projects/cross-check";
 import {
   listDraftProposals,
   reviewDraftProposal,
@@ -375,18 +374,6 @@ export default function contribute(server: PluginServerContext) {
     }));
     const pendingProposals = rawProposals.filter((p) => p.status === "pending").length;
 
-    const crossChecks = project
-      ? listProjectCrossChecks(runtime.studioDb, { spaceId, projectId: project.id }).map((c) => ({
-          id: c.id,
-          reviewerAModel: c.reviewerAModel,
-          reviewerBModel: c.reviewerBModel,
-          dualModelVerified: c.dualModelVerified,
-          verdict: c.verdict,
-          findingCount: c.findings.length,
-          createdAt: c.createdAt,
-        }))
-      : [];
-
     const alertRow = runtime.studioDb.db
       .prepare(
         `SELECT COUNT(*) AS c FROM observability_events
@@ -415,7 +402,6 @@ export default function contribute(server: PluginServerContext) {
       milestones,
       documents: docs,
       draftProposals,
-      crossChecks,
       repoBindings,
       todos,
       pendingDraftProposalCount: pendingProposals,

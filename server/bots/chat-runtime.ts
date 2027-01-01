@@ -4,12 +4,6 @@ import { resolve } from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import { findRoleTemplate } from "../../shared/templates";
 import type { StudioDatabase } from "../db/client";
-import {
-  type CrossCheckReviewerReport,
-  type PreFreezeCrossCheckResult,
-  recordPreFreezeCrossCheck,
-  type ReviewerFinding,
-} from "../projects/cross-check";
 import { submitCoCreationDraftProposal } from "../projects/docs-sync";
 import {
   listLatestProjectDocuments,
@@ -175,49 +169,6 @@ export function parseBotReplyDirectives(rawText: string): {
  */
 function isTurnSuccessful(res: { status: string; error?: string | null }): boolean {
   return res.status === "idle" && !res.error;
-}
-
-function parseReviewerJsonFindings(rawText: string): {
-  costAndTradeoffs: string[];
-  findings: ReviewerFinding[];
-} {
-  const jsonMatch = rawText.match(/```json\s*\n([\s\S]*?)```/i) ?? rawText.match(/(\{[\s\S]*\})/);
-  if (!jsonMatch?.[1]) {
-    throw new Error("CROSS_CHECK_REVIEWER_OUTPUT_UNPARSEABLE");
-  }
-
-  let parsed: { costAndTradeoffs?: unknown; findings?: unknown };
-  try {
-    parsed = JSON.parse(jsonMatch[1]) as { costAndTradeoffs?: unknown; findings?: unknown };
-  } catch {
-    throw new Error("CROSS_CHECK_REVIEWER_OUTPUT_UNPARSEABLE");
-  }
-  // Fail closed: a missing findings array never degrades to an implicit "ready to freeze".
-  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.findings)) {
-    throw new Error("CROSS_CHECK_REVIEWER_OUTPUT_INVALID");
-  }
-
-  const costAndTradeoffs = Array.isArray(parsed.costAndTradeoffs)
-    ? parsed.costAndTradeoffs.map((x) => String(x)).filter(Boolean)
-    : [];
-  const findings: ReviewerFinding[] = [];
-  for (const item of parsed.findings) {
-    if (!item || typeof item !== "object") continue;
-    const rec = item as Record<string, unknown>;
-    const sev = rec.severity;
-    const action = rec.recommendedAction;
-    findings.push({
-      id: typeof rec.id === "string" && rec.id ? rec.id : `f_${randomUUID().slice(0, 6)}`,
-      severity: sev === "blocker" || sev === "major" || sev === "minor" ? sev : "minor",
-      summary: typeof rec.summary === "string" ? rec.summary : String(rec.summary ?? ""),
-      impactTarget: typeof rec.impactTarget === "string" ? rec.impactTarget : "spec",
-      recommendedAction:
-        action === "fix_now" || action === "ask" || action === "defer" || action === "ship"
-          ? action
-          : "ask",
-    });
-  }
-  return { costAndTradeoffs, findings };
 }
 
 export class StudioBotChatRuntime {
@@ -1150,94 +1101,6 @@ export class StudioBotChatRuntime {
     if (task) {
       await task;
     }
-  }
-
-  /**
-   * Runs a real dual-agent read-only pre-freeze cross-check (M2-4) across two independent reviewer
-   * models against the Project's current draft documents and persists a Four-Layer verdict.
-   */
-  public async runPreFreezeCrossCheck(
-    paseo: PaseoApi,
-    input: {
-      spaceId: string;
-      projectId: string;
-      authorityUserId: string;
-      targetOutcome: string;
-      reviewerAProvider: string;
-      reviewerBProvider: string;
-      timeoutMs?: number;
-    },
-  ): Promise<PreFreezeCrossCheckResult> {
-    assertSpaceOperational(this.studioDb, input.spaceId);
-    assertSafeSpaceId(input.spaceId);
-
-    const docs = listLatestProjectDocuments(this.studioDb, {
-      spaceId: input.spaceId,
-      projectId: input.projectId,
-    });
-    if (docs.length === 0) {
-      throw new Error("NO_DOCUMENTS_FOR_CROSS_CHECK");
-    }
-
-    const spaceSessionDir = resolvePathWithinRoot(this.sessionsBaseDir, input.spaceId);
-    mkdirSync(spaceSessionDir, { recursive: true });
-
-    const docBundle = docs
-      .map((d) => `### ${d.kind} v${d.version} (${d.status})\n${d.content}`)
-      .join("\n\n");
-
-    const buildReviewPrompt = (roleLabel: string) =>
-      [
-        `You are an independent read-only ${roleLabel} performing a pre-freeze cross-check.`,
-        `Target Outcome: ${input.targetOutcome}`,
-        "",
-        "## Draft Project Documents",
-        docBundle,
-        "",
-        'Respond ONLY with a fenced ```json block matching: {"costAndTradeoffs":["..."],"findings":[{"id":"F1","severity":"blocker"|"major"|"minor","summary":"...","impactTarget":"...","recommendedAction":"fix_now"|"ask"|"defer"|"ship"}]}. Return empty findings [] if ready to freeze.',
-      ].join("\n");
-
-    const runOne = async (role: string, provider: string): Promise<CrossCheckReviewerReport> => {
-      const session = await this.spawnTracked({
-        paseo,
-        cwd: spaceSessionDir,
-        provider,
-        title: `CrossCheck｜${role} · ${input.projectId}`,
-        prompt: buildReviewPrompt(role),
-        labels: { "studio.spaceId": input.spaceId, "studio.role": role },
-        metadata: { "paseo-studio.spaceId": input.spaceId, "paseo-studio.projectId": input.projectId },
-      });
-      try {
-        const res = await session.waitForFinish(input.timeoutMs ?? 120_000);
-        if (!isTurnSuccessful(res)) {
-          throw new Error(`CROSS_CHECK_REVIEWER_FAILED:${role}:${res.error ?? res.status}`);
-        }
-        const parsed = parseReviewerJsonFindings(res.lastMessage ?? "");
-        return {
-          role,
-          model: provider,
-          costAndTradeoffs: parsed.costAndTradeoffs,
-          findings: parsed.findings,
-        };
-      } finally {
-        await this.archiveTracked(session);
-      }
-    };
-
-    const [reviewerA, reviewerB] = await Promise.all([
-      runOne("Architecture Reviewer", input.reviewerAProvider),
-      runOne("Test & Edge-Case Reviewer", input.reviewerBProvider),
-    ]);
-
-    return recordPreFreezeCrossCheck(this.studioDb, {
-      id: `xc_${randomUUID().slice(0, 10)}`,
-      spaceId: input.spaceId,
-      projectId: input.projectId,
-      authorityUserId: input.authorityUserId,
-      targetOutcome: input.targetOutcome,
-      reviewerA,
-      reviewerB,
-    });
   }
 
   public close(): void {
