@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { join, parse, relative, resolve, sep } from "node:path";
 
 export type WorkspaceEntryKind = "git_root" | "git_subrepo" | "non_git";
 
@@ -21,27 +21,51 @@ function isGitDirectory(dirPath: string): boolean {
 }
 
 /**
- * Resolves the canonical path of `candidate` even when `candidate` does not exist yet
- * by walking up to the nearest existing ancestor, resolving its symlinks via `realpathSync`,
- * and re-attaching the remaining non-existent path suffix.
+ * Resolves the canonical path of `candidate` even when intermediate or leaf segments are
+ * missing or dangling symlinks by walking path components with `lstatSync` and expanding
+ * every symlink via `readlinkSync` (bounded by `maxSymlinkHops` to reject symlink loops).
  */
-function resolveRealPathAllowingMissing(candidate: string): string {
-  const absCandidate = resolve(candidate);
-  if (existsSync(absCandidate)) {
-    return realpathSync(absCandidate);
-  }
-  const missingSegments: string[] = [];
-  let cursor = absCandidate;
-  while (!existsSync(cursor)) {
-    const parent = dirname(cursor);
-    if (parent === cursor) {
-      break;
+function resolveRealPathAllowingMissing(candidate: string, maxSymlinkHops = 16): string {
+  let currentPath = resolve(candidate);
+  let hops = 0;
+
+  while (true) {
+    const parsed = parse(currentPath);
+    const rest = currentPath.slice(parsed.root.length);
+    const segments = rest.split(sep).filter(Boolean);
+    let built = parsed.root;
+    let expandedSymlink = false;
+
+    for (let i = 0; i < segments.length; i++) {
+      const nextPath = join(built, segments[i]!);
+      let st;
+      try {
+        st = lstatSync(nextPath);
+      } catch {
+        // Segment does not exist even as a dangling symlink; remaining suffix is literal.
+        built = join(nextPath, ...segments.slice(i + 1));
+        break;
+      }
+
+      if (st.isSymbolicLink()) {
+        hops += 1;
+        if (hops > maxSymlinkHops) {
+          throw new Error("WORKSPACE_PATH_ESCAPE_DENIED");
+        }
+        const linkTarget = readlinkSync(nextPath);
+        const resolvedTarget = resolve(built, linkTarget);
+        currentPath = join(resolvedTarget, ...segments.slice(i + 1));
+        expandedSymlink = true;
+        break;
+      }
+
+      built = nextPath;
     }
-    missingSegments.unshift(relative(parent, cursor));
-    cursor = parent;
+
+    if (!expandedSymlink) {
+      return built;
+    }
   }
-  const realBase = existsSync(cursor) ? realpathSync(cursor) : cursor;
-  return resolve(realBase, ...missingSegments);
 }
 
 /**

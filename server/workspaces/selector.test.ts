@@ -56,6 +56,22 @@ describe("#03 New Workspace sub-repo / Git root / non-Git selector", () => {
         /WORKSPACE_PATH_ESCAPE_DENIED/,
       );
 
+      // P1 #3 residual regression: dangling leaf symlink, dangling directory symlink, and symlink loop MUST all be blocked.
+      symlinkSync(join(otherSpace, "pwn-does-not-exist.md"), join(spaceRoot, "dangling-leaf.md"));
+      symlinkSync(join(otherSpace, "missing-dir"), join(spaceRoot, "dangling-dir"), "dir");
+      symlinkSync(join(spaceRoot, "loop-b"), join(spaceRoot, "loop-a"));
+      symlinkSync(join(spaceRoot, "loop-a"), join(spaceRoot, "loop-b"));
+
+      expect(() => resolvePathWithinRoot(spaceRoot, "dangling-leaf.md")).toThrow(
+        /WORKSPACE_PATH_ESCAPE_DENIED/,
+      );
+      expect(() => resolvePathWithinRoot(spaceRoot, "dangling-dir/sub/pwn.md")).toThrow(
+        /WORKSPACE_PATH_ESCAPE_DENIED/,
+      );
+      expect(() => resolvePathWithinRoot(spaceRoot, "loop-a/file.md")).toThrow(
+        /WORKSPACE_PATH_ESCAPE_DENIED/,
+      );
+
       // Escaping symlinks are also excluded from workspace inspection results.
       const inspected = inspectWorkspaceRoot(spaceRoot);
       expect(inspected.candidates.map((c) => c.relativePath)).toEqual(["."]);

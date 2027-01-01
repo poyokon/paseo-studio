@@ -346,17 +346,20 @@ export async function executeAuthorizedDelivery(
     });
     externalActionKeysByRepo[target.repoBindingId] = actionKey;
 
-    // Deduplicate against prior completed or external_unknown runs, then persist external_action_key BEFORE adapter call.
+    // Deduplicate against prior completed/external_unknown or concurrent running runs, then persist external_action_key BEFORE adapter call.
     const dupCheck = studioDb.transaction(() => {
       const prior = studioDb.db
         .prepare(
           `SELECT id, status FROM execution_runs
            WHERE space_id = ?
              AND external_action_key = ?
-             AND status IN ('completed', 'external_unknown')
+             AND (
+               status IN ('completed', 'external_unknown')
+               OR (status = 'running' AND id != ?)
+             )
            LIMIT 1`,
         )
-        .get(params.spaceId, actionKey) as { id: string; status: string } | undefined;
+        .get(params.spaceId, actionKey, params.runId) as { id: string; status: string } | undefined;
       if (prior) {
         return { duplicate: true, reason: `DUPLICATE_OR_UNKNOWN_EXTERNAL_ACTION:${prior.status}` };
       }

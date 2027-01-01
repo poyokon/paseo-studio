@@ -331,15 +331,33 @@ function estimateExecutedTests(output: string): number {
  * is caught by `evaluateAssertionDeltaGate` during real execution.
  */
 export function computeAssertionDeltaFromDiff(diffText: string): number {
+  const isTestFile = (filePath: string): boolean =>
+    /(?:^|\/)(?:tests?\/|.*\.(?:test|spec)\.[cm]?[jt]sx?$)/i.test(filePath);
+
+  let oldFilePath = "";
   let inTestFile = false;
   let added = 0;
   let removed = 0;
   const assertionRe = /\b(?:assert(?:\.[a-zA-Z]+)?|expect|test|it)\s*\(/g;
 
   for (const line of diffText.split("\n")) {
+    if (line.startsWith("--- a/")) {
+      oldFilePath = line.slice(6).trim();
+      inTestFile = false;
+      continue;
+    }
+    if (line.startsWith("--- /dev/null")) {
+      oldFilePath = "";
+      inTestFile = false;
+      continue;
+    }
     if (line.startsWith("+++ b/")) {
       const filePath = line.slice(6).trim();
-      inTestFile = /(?:^|\/)(?:tests?\/|.*\.(?:test|spec)\.[cm]?[jt]sx?$)/i.test(filePath);
+      inTestFile = isTestFile(filePath);
+      continue;
+    }
+    if (line.startsWith("+++ /dev/null")) {
+      inTestFile = oldFilePath.length > 0 && isTestFile(oldFilePath);
       continue;
     }
     if (!inTestFile || line.startsWith("+++") || line.startsWith("---")) continue;
@@ -536,45 +554,84 @@ export class StudioRealExecutor {
 
   /**
    * Reconciles in-flight runs across all host-owned Spaces after plugin reload or process restart.
+   * - Runs already completed to `awaiting_decision` (no external delivery started yet) stay
+   *   deliverable after reload, with only their expired in-process preview URL cleared.
+   * - Paused Spaces are converged safely without blocking or crashing other Spaces on boot.
    */
-  public recoverOnStartup(): { markedFailed: string[]; markedExternalUnknown: string[] } {
+  public recoverOnStartup(): {
+    keptAwaitingDecision: string[];
+    markedFailed: string[];
+    markedExternalUnknown: string[];
+    failedSpaceIds: string[];
+  } {
+    const keptAwaitingDecision: string[] = [];
     const markedFailed: string[] = [];
     const markedExternalUnknown: string[] = [];
+    const failedSpaceIds: string[] = [];
     const spaces = listAuthorizedSpaces(this.studioDb);
     const now = new Date().toISOString();
 
     for (const space of spaces) {
-      const outcome = recoverInFlightRuns(this.studioDb, {
-        spaceId: space.id,
-        isWorkerAlive: (run) => this.backgroundTasks.has(run.id),
-      });
-      markedFailed.push(...outcome.markedFailed);
-      markedExternalUnknown.push(...outcome.markedExternalUnknown);
-
-      for (const runId of outcome.markedFailed) {
-        this.studioDb.db
+      try {
+        const awaitingRows = this.studioDb.db
           .prepare(
-            `UPDATE real_execution_state
-             SET status = 'failed', stage = 'failed', error = COALESCE(error, 'INTERRUPTED_BY_RESTART'),
-                 preview_url = NULL, preview_port = NULL, updated_at = ?
-             WHERE space_id = ? AND run_id = ? AND status = 'running'`,
+            `SELECT run_id FROM real_execution_state
+             WHERE space_id = ? AND stage = 'awaiting_decision' AND status = 'completed'`,
           )
-          .run(now, space.id, runId);
-      }
+          .all(space.id) as Array<{ run_id: string }>;
+        const awaitingIds = new Set(awaitingRows.map((r) => r.run_id));
 
-      for (const runId of outcome.markedExternalUnknown) {
-        this.studioDb.db
-          .prepare(
-            `UPDATE real_execution_state
-             SET status = 'failed', stage = 'failed', error = 'EXTERNAL_OUTCOME_UNKNOWN_AFTER_RESTART',
-                 preview_url = NULL, preview_port = NULL, updated_at = ?
-             WHERE space_id = ? AND run_id = ?`,
-          )
-          .run(now, space.id, runId);
+        const outcome = recoverInFlightRuns(this.studioDb, {
+          spaceId: space.id,
+          isWorkerAlive: (run) =>
+            this.backgroundTasks.has(run.id) ||
+            (awaitingIds.has(run.id) && !run.externalActionKey),
+        });
+
+        for (const runId of outcome.keptRunning) {
+          if (awaitingIds.has(runId)) {
+            keptAwaitingDecision.push(runId);
+            this.studioDb.db
+              .prepare(
+                `UPDATE real_execution_state
+                 SET preview_url = NULL, preview_port = NULL, updated_at = ?
+                 WHERE space_id = ? AND run_id = ?`,
+              )
+              .run(now, space.id, runId);
+          }
+        }
+
+        markedFailed.push(...outcome.markedFailed);
+        markedExternalUnknown.push(...outcome.markedExternalUnknown);
+
+        for (const runId of outcome.markedFailed) {
+          this.studioDb.db
+            .prepare(
+              `UPDATE real_execution_state
+               SET status = 'failed', stage = 'failed', error = COALESCE(error, 'INTERRUPTED_BY_RESTART'),
+                   preview_url = NULL, preview_port = NULL, updated_at = ?
+               WHERE space_id = ? AND run_id = ? AND status = 'running'`,
+            )
+            .run(now, space.id, runId);
+        }
+
+        for (const runId of outcome.markedExternalUnknown) {
+          this.studioDb.db
+            .prepare(
+              `UPDATE real_execution_state
+               SET status = 'failed', stage = 'failed', error = 'EXTERNAL_OUTCOME_UNKNOWN_AFTER_RESTART',
+                   preview_url = NULL, preview_port = NULL, updated_at = ?
+               WHERE space_id = ? AND run_id = ?`,
+            )
+            .run(now, space.id, runId);
+        }
+      } catch {
+        // Isolate per-Space startup recovery errors so one damaged Space never takes down healthy Spaces.
+        failedSpaceIds.push(space.id);
       }
     }
 
-    return { markedFailed, markedExternalUnknown };
+    return { keptAwaitingDecision, markedFailed, markedExternalUnknown, failedSpaceIds };
   }
 
   public grantDeliveryAuthorization(input: {

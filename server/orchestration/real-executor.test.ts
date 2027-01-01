@@ -10,8 +10,8 @@ import {
   createProject,
   freezeProjectRevision,
 } from "../projects/service";
-import { createSpace } from "../spaces/service";
-import { approveDecisionBrief } from "./idempotency";
+import { createSpace, setSpacePaused } from "../spaces/service";
+import { approveDecisionBrief, claimExecutionRun } from "./idempotency";
 import {
   assertSafeGitBranchName,
   computeAssertionDeltaFromDiff,
@@ -356,10 +356,15 @@ describe("StudioRealExecutor: hardened Git worktree, preview security, persisten
         decidedBy: "operator",
       });
 
-      // Close executor1 (simulate plugin reload) and complete merge from executor2!
+      // Close executor1 (simulate plugin reload), run REAL recoverOnStartup() on executor2, and complete merge!
       await executor1.close();
       const executor2 = new StudioRealExecutor({ studioDb, worktreesBaseDir: worktreesDir });
       try {
+        const rec = executor2.recoverOnStartup();
+        expect(rec.keptAwaitingDecision).toContain(run.runId);
+        expect(rec.markedFailed).not.toContain(run.runId);
+        expect(executor2.getRun("space-r", run.runId)?.previewUrl).toBeNull();
+
         executor2.grantDeliveryAuthorization({
           spaceId: "space-r",
           projectId: "proj-r",
@@ -400,12 +405,17 @@ describe("StudioRealExecutor: hardened Git worktree, preview security, persisten
     mkdirSync(repoDir, { recursive: true });
     createSyntheticGitRepo(repoDir);
 
-    // P2: Verify computeAssertionDeltaFromDiff detects deleted assertions.
+    // P2: Verify computeAssertionDeltaFromDiff detects deleted assertions AND whole-test-file deletion.
     expect(
       computeAssertionDeltaFromDiff(
-        "+++ b/src/app.test.mjs\n-assert.equal(a, b);\n-expect(x).toBe(1);\n+assert.equal(a, b);\n",
+        "--- a/src/app.test.mjs\n+++ b/src/app.test.mjs\n-assert.equal(a, b);\n-expect(x).toBe(1);\n+assert.equal(a, b);\n",
       ),
     ).toBe(-1);
+    expect(
+      computeAssertionDeltaFromDiff(
+        "--- a/src/deleted.test.mjs\n+++ /dev/null\n-test('removed', () => {\n-  assert.equal(1, 1);\n-});\n",
+      ),
+    ).toBe(-2);
 
     const studioDb = new StudioDatabase({ dbPath: ":memory:", hostId: "host-real" });
     try {
@@ -571,6 +581,41 @@ describe("StudioRealExecutor: hardened Git worktree, preview security, persisten
         .get("space-e", runDel.runId) as { status: string };
       expect(execRow.status).toBe("failed");
       await deleteAssertExec.close();
+
+      // 4. P1 #12: Paused Space with an orphaned 'running' execution_run MUST NOT crash recoverOnStartup() or impact sibling Spaces!
+      createSpace(studioDb, {
+        id: "space-healthy",
+        slug: "space-healthy",
+        name: "Healthy Sibling",
+        isolationMode: "logical",
+        defaultProfile: "solo_autonomous",
+      });
+      const zombieRun = claimExecutionRun(studioDb, {
+        id: "run-paused-zombie",
+        spaceId: "space-e",
+        projectId: "proj-e",
+        milestoneId: "ms-e-1",
+        executionBaselineRevisionId: "rev-e-2",
+        stage: "implement_and_verify",
+        targetKey: "ms-e-1:zombie",
+        attemptNo: 1,
+        requestId: "req-paused-zombie",
+      });
+      expect(zombieRun.outcome).toBe("claimed");
+      setSpacePaused(studioDb, { spaceId: "space-e", paused: true });
+
+      const rebootExec = new StudioRealExecutor({ studioDb, worktreesBaseDir: worktreesDir });
+      try {
+        const rec = rebootExec.recoverOnStartup();
+        expect(rec.failedSpaceIds).toEqual([]);
+        expect(rec.markedFailed).toContain("run-paused-zombie");
+        const zombieRow = studioDb.db
+          .prepare("SELECT status FROM execution_runs WHERE space_id = ? AND id = ?")
+          .get("space-e", "run-paused-zombie") as { status: string };
+        expect(zombieRow.status).toBe("failed");
+      } finally {
+        await rebootExec.close();
+      }
     } finally {
       studioDb.close();
       rmSync(tempRoot, { recursive: true, force: true });

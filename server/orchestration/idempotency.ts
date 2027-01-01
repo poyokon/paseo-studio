@@ -229,9 +229,14 @@ export function transitionExecutionRun(
     expectedFencingToken: number;
     nextStatus: ExecutionRunStatus;
     endedAt?: string | null;
+    allowPausedSpaceForRecovery?: boolean;
   },
 ): { updated: boolean; reason: string } {
-  assertSpaceOperational(studioDb, params.spaceId);
+  if (params.allowPausedSpaceForRecovery) {
+    studioDb.assertSpaceWriteAuthority(params.spaceId);
+  } else {
+    assertSpaceOperational(studioDb, params.spaceId);
+  }
 
   return studioDb.transaction(() => {
     const row = studioDb.db
@@ -516,6 +521,7 @@ export function recoverInFlightRuns(
         runId: run.id,
         expectedFencingToken: run.fencingToken,
         nextStatus: "external_unknown",
+        allowPausedSpaceForRecovery: true,
       });
       outcome.markedExternalUnknown.push(run.id);
     } else {
@@ -524,6 +530,7 @@ export function recoverInFlightRuns(
         runId: run.id,
         expectedFencingToken: run.fencingToken,
         nextStatus: "failed",
+        allowPausedSpaceForRecovery: true,
       });
       outcome.markedFailed.push(run.id);
     }
