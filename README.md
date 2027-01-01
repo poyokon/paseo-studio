@@ -2,6 +2,8 @@
 
 **Paseo Studio** (`paseo-studio`) is a multi-space Project & Orchestrator software studio plugin for [Paseo](https://paseo.sh).
 
+The workbench and sidebar follow the Paseo app language. English locales use English. Chinese and other locales, including an unset language, use Simplified Chinese. Switching languages preserves drafts and existing project and chat content.
+
 ## Core Architecture
 
 - **Multi-Space Isolation (`Space`)**: Strictly isolated workspaces with single-writer host authority (`authorityHostId`), fail-closed persistent authorization (`AuthorizationGrant`), separation of duties, and independent quotas.

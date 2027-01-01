@@ -11,7 +11,7 @@ export default function contribute(client: PluginClientContext) {
 
   const removeSidebarItem = client.addSidebarHeaderItem({
     id: STUDIO_SCREEN_ID,
-    title: "Studio",
+    title: "Paseo Studio",
     Component: StudioSidebarItem,
   });
 

@@ -1,3 +1,4 @@
+import { useStudioCopy, type StudioCopy } from "./language";
 import { useMemo, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type {
@@ -31,7 +32,7 @@ export interface BotChatPanelProps {
   fontSize?: { sm?: number; base?: number };
 }
 
-function formatCardSummary(cardJson: string | null): string | null {
+function formatCardSummary(copy: StudioCopy, cardJson: string | null): string | null {
   if (!cardJson) return null;
   try {
     const parsed = JSON.parse(cardJson) as {
@@ -39,11 +40,11 @@ function formatCardSummary(cardJson: string | null): string | null {
       card?: { title?: string; status?: string; summary?: string; options?: Array<{ label?: string }> };
     };
     if (parsed.kind === "reply" && parsed.card) {
-      return `[Card: ${parsed.card.title ?? "Summary"}${parsed.card.status ? ` · ${parsed.card.status}` : ""}] ${parsed.card.summary ?? ""}`.trim();
+      return `[${copy.card}: ${parsed.card.title ?? copy.summary}${parsed.card.status ? ` · ${parsed.card.status}` : ""}] ${parsed.card.summary ?? ""}`.trim();
     }
     if (parsed.kind === "choices" && parsed.card?.options) {
       const labels = parsed.card.options.map((o) => o.label).filter(Boolean).join(" / ");
-      return `[Choices: ${labels}]`;
+      return `[${copy.choices}: ${labels}]`;
     }
   } catch {
     return null;
@@ -66,6 +67,7 @@ export function BotChatPanel({
   colors,
   fontSize,
 }: BotChatPanelProps) {
+  const copy = useStudioCopy();
   const [selectedBotId, setSelectedBotId] = useState<string>(bots[0]?.id ?? "");
   const [newThreadTitle, setNewThreadTitle] = useState("");
   const [draftMessage, setDraftMessage] = useState("");
@@ -175,7 +177,7 @@ export function BotChatPanel({
       <Text style={styles.heading}>{title}</Text>
       {bots.length === 0 ? (
         <Text style={styles.meta}>
-          Instantiate a Bot in Control Tower first to start Space-isolated conversations.
+          {copy.noBots}
         </Text>
       ) : (
         <View>
@@ -195,7 +197,7 @@ export function BotChatPanel({
           <TextInput
             value={newThreadTitle}
             onChangeText={setNewThreadTitle}
-            placeholder="New thread title (e.g. Architecture Co-Creation)"
+            placeholder={copy.threadTitle}
             placeholderTextColor={colors.foregroundMuted}
             style={styles.input}
           />
@@ -203,13 +205,13 @@ export function BotChatPanel({
             <Pressable
               onPress={() => {
                 if (!resolvedBotId) return;
-                const cleanTitle = newThreadTitle.trim() || "New Bot Thread";
+                const cleanTitle = newThreadTitle.trim() || copy.newThread;
                 onCreateThread(resolvedBotId, cleanTitle);
                 setNewThreadTitle("");
               }}
               style={styles.pill}
             >
-              <Text style={styles.pillText}>+ Start Thread</Text>
+              <Text style={styles.pillText}>{copy.start}</Text>
             </Pressable>
             {activeThread?.projectId && activeThread.status === "active" && onHandoffThread ? (
               <Pressable
@@ -217,13 +219,15 @@ export function BotChatPanel({
                   onHandoffThread(
                     activeThread.projectId!,
                     activeThread.botId,
-                    `${activeThread.title} (Cont.)`,
-                    `Continued from ${activeThread.threadId} with ${messages.length} prior message(s).`,
+                    `${activeThread.title} (${copy.continued})`,
+                    copy.zh
+                      ? `接续会话 ${activeThread.threadId}，此前共 ${messages.length} 条消息。`
+                      : `Continued from ${activeThread.threadId} with ${messages.length} prior message(s).`,
                   )
                 }
                 style={styles.pill}
               >
-                <Text style={styles.pillText}>Handoff to New Thread</Text>
+                <Text style={styles.pillText}>{copy.handoff}</Text>
               </Pressable>
             ) : null}
           </View>
@@ -237,35 +241,35 @@ export function BotChatPanel({
                   style={[styles.pill, selectedThreadId === th.threadId ? styles.pillActive : null]}
                 >
                   <Text style={styles.pillText}>
-                    {th.title} · {th.botName} [{th.turnStatus}] ({th.messageCount})
+                    {th.title} · {th.botName} [{copy.label(th.turnStatus)}] ({th.messageCount})
                   </Text>
                 </Pressable>
               ))}
             </View>
           ) : (
-            <Text style={styles.meta}>No threads yet. Start one above.</Text>
+            <Text style={styles.meta}>{copy.noThreads}</Text>
           )}
 
           {activeThread ? (
             <View>
               <Text style={styles.meta}>
-                Active: {activeThread.title} · Status: {activeThread.status} · Turn:{" "}
-                {activeThread.turnStatus}
-                {activeThread.lastError ? ` · Error: ${activeThread.lastError}` : ""}
+                {copy.thread}: {activeThread.title} · {copy.status}: {copy.label(activeThread.status)} · {copy.turn}:{" "}
+                {copy.label(activeThread.turnStatus)}
+                {activeThread.lastError ? ` · ${copy.errorTitle}: ${copy.error(activeThread.lastError)}` : ""}
               </Text>
 
               {messages.length === 0 ? (
-                <Text style={styles.meta}>Send a message to begin co-creating with {activeThread.botName}.</Text>
+                <Text style={styles.meta}>{copy.zh ? `发送消息，开始与 ${activeThread.botName} 共创。` : `Send a message to start working with ${activeThread.botName}.`}</Text>
               ) : (
                 messages.map((msg) => {
-                  const cardNote = formatCardSummary(msg.cardJson);
+                  const cardNote = formatCardSummary(copy, msg.cardJson);
                   return (
                     <View
                       key={msg.id}
                       style={[styles.msgBox, msg.senderKind === "bot" ? styles.msgBot : null]}
                     >
                       <Text style={styles.msgHeader}>
-                        {msg.senderKind.toUpperCase()} · {msg.senderId}
+                        {copy.label(msg.senderKind)} · {msg.senderId}
                       </Text>
                       <Text style={styles.msgBody}>{msg.body}</Text>
                       {cardNote ? <Text style={styles.meta}>{cardNote}</Text> : null}
@@ -281,8 +285,8 @@ export function BotChatPanel({
                     onChangeText={setDraftMessage}
                     placeholder={
                       isRunning
-                        ? "Bot is thinking..."
-                        : `Message ${activeThread.botName}...`
+                        ? copy.thinking
+                        : copy.zh ? `发消息给 ${activeThread.botName}…` : `Message ${activeThread.botName}...`
                     }
                     placeholderTextColor={colors.foregroundMuted}
                     multiline
@@ -300,20 +304,20 @@ export function BotChatPanel({
                       style={styles.primaryBtn}
                     >
                       <Text style={styles.primaryBtnText}>
-                        {isRunning ? "Bot Thinking..." : "Send Message"}
+                        {isRunning ? copy.thinkingBtn : copy.send}
                       </Text>
                     </Pressable>
                   </View>
                 </View>
               ) : (
                 <Text style={styles.meta}>
-                  This thread is {activeThread.status} (readonly). Select or start an active thread to send messages.
+                  {copy.label(activeThread.status)} · {copy.readOnly}
                 </Text>
               )}
 
               {onDelegateTask && otherBots.length > 0 ? (
                 <View style={{ marginTop: 8 }}>
-                  <Text style={styles.meta}>Intra-Space Cross-Bot Delegation:</Text>
+                  <Text style={styles.meta}>{copy.delegateTitle}</Text>
                   <View style={styles.row}>
                     {otherBots.map((bot) => (
                       <Pressable
@@ -324,14 +328,14 @@ export function BotChatPanel({
                           resolvedDelegateTarget === bot.id ? styles.pillActive : null,
                         ]}
                       >
-                        <Text style={styles.pillText}>Delegate → {bot.name}</Text>
+                        <Text style={styles.pillText}>{copy.delegate} → {bot.name}</Text>
                       </Pressable>
                     ))}
                   </View>
                   <TextInput
                     value={delegatePrompt}
                     onChangeText={setDelegatePrompt}
-                    placeholder="Specialist delegation instructions..."
+                    placeholder={copy.instructions}
                     placeholderTextColor={colors.foregroundMuted}
                     style={styles.input}
                   />
@@ -343,14 +347,14 @@ export function BotChatPanel({
                         onDelegateTask(
                           activeThread.botId,
                           resolvedDelegateTarget,
-                          "Specialist Review",
+                          copy.review,
                           text,
                         );
                         setDelegatePrompt("");
                       }}
                       style={styles.pill}
                     >
-                      <Text style={styles.pillText}>Dispatch Delegation</Text>
+                      <Text style={styles.pillText}>{copy.assign}</Text>
                     </Pressable>
                   </View>
                 </View>

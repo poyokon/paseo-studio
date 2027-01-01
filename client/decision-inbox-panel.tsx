@@ -1,3 +1,4 @@
+import { useStudioCopy } from "./language";
 import { useMemo } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { DecisionVerdict } from "../shared/studio";
@@ -32,12 +33,7 @@ export interface DecisionInboxPanelProps {
   fontSize?: { sm?: number; base?: number };
 }
 
-const VERDICT_LABELS: readonly { verdict: DecisionVerdict; label: string }[] = [
-  { verdict: "ship", label: "Ship" },
-  { verdict: "fix_now", label: "Fix Now" },
-  { verdict: "ask", label: "Ask" },
-  { verdict: "defer", label: "Defer" },
-];
+const VERDICTS: readonly DecisionVerdict[] = ["ship", "fix_now", "ask", "defer"];
 
 export function DecisionInboxPanel({
   items,
@@ -46,6 +42,7 @@ export function DecisionInboxPanel({
   colors,
   fontSize,
 }: DecisionInboxPanelProps) {
+  const copy = useStudioCopy();
   const styles = useMemo(
     () => ({
       card: {
@@ -95,9 +92,9 @@ export function DecisionInboxPanel({
   if (items.length === 0) {
     return (
       <View style={styles.card}>
-        <Text style={styles.title}>Decision Inbox (0 pending)</Text>
+        <Text style={styles.title}>{copy.inboxEmpty}</Text>
         <Text style={styles.meta}>
-          All Milestones are either running quietly under Orchestrator supervision or already delivered.
+          {copy.noDecisions}
         </Text>
       </View>
     );
@@ -111,16 +108,16 @@ export function DecisionInboxPanel({
             {item.projectTitle} · {item.milestoneTitle}
           </Text>
           <Text style={styles.meta}>
-            Space {item.spaceId} · Baseline {item.executionBaselineRevisionId} · Manifest{" "}
+            {copy.space} {item.spaceId} · {copy.baseline} {item.executionBaselineRevisionId} · {copy.manifest}{" "}
             {item.candidateManifestHash.slice(0, 10)}
           </Text>
           <Text style={styles.meta}>
-            Host-Verified Runner: {item.passedArtifacts} passed / {item.failedArtifacts} failed /{" "}
-            {item.unverifiedArtifacts} unverified ({item.totalDurationMs}ms) · Preview{" "}
-            {item.previewFresh ? "Fresh" : "Stale"}
+            {copy.verified}: {item.passedArtifacts} {copy.passed} / {item.failedArtifacts} {copy.failed} /{" "}
+            {item.unverifiedArtifacts} {copy.unverified} ({item.totalDurationMs}ms) · {copy.preview}{" "}
+            {item.previewFresh ? copy.fresh : copy.stale}
           </Text>
           <View style={styles.actionRow}>
-            {VERDICT_LABELS.map(({ verdict, label }) => (
+            {VERDICTS.map((verdict) => (
               <Pressable
                 key={verdict}
                 onPress={() => onDecide?.(item.briefId, verdict)}
@@ -129,7 +126,7 @@ export function DecisionInboxPanel({
                   item.recommendedVerdict === verdict ? styles.actionBtnRecommended : null,
                 ]}
               >
-                <Text style={styles.actionLabel}>{label}</Text>
+                <Text style={styles.actionLabel}>{copy[verdict]}</Text>
               </Pressable>
             ))}
           </View>

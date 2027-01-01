@@ -1,3 +1,4 @@
+import { useStudioCopy } from "./language";
 import { useMemo } from "react";
 import { Text, View } from "react-native";
 import type { PipelineProfile, SpaceIsolationMode } from "../shared/studio";
@@ -36,6 +37,7 @@ export function GovernancePanel({
   colors,
   fontSize,
 }: GovernancePanelProps) {
+  const copy = useStudioCopy();
   const styles = useMemo(
     () => ({
       card: {
@@ -63,16 +65,16 @@ export function GovernancePanel({
 
   return (
     <View style={styles.card}>
-      <Text style={styles.title}>Space Governance · {spaceName}</Text>
+      <Text style={styles.title}>{copy.spaceManagement} · {spaceName}</Text>
       <Text style={styles.row}>
-        Authority Host: {authorityHostId} · Isolation: {isolationMode} · Status:{" "}
-        {paused ? `paused (${faultCount} faults)` : "operational"}
+        {copy.authority}: {authorityHostId} · {copy.isolation}: {copy.label(isolationMode)} · {copy.status}:{" "}
+        {paused ? `${copy.paused} (${faultCount} ${copy.faults})` : copy.operational}
       </Text>
       <Text style={styles.row}>
-        Pipeline Profile: {profile} · Hard Guardrails: {guardrailRuleCount} active (non-bypassable)
+        {copy.profile}: {copy.label(profile)} · {copy.guardrails}: {guardrailRuleCount}
       </Text>
       <Text style={styles.row}>
-        Open Observability Alerts: {openAlertCount} · Active Worktrees: {activeWorktreeCount}
+        {copy.alerts}: {openAlertCount} · {copy.worktrees}: {activeWorktreeCount}
       </Text>
     </View>
   );

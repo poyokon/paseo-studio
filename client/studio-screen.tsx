@@ -4,7 +4,8 @@ import {
   useRpc,
 } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useStudioCopy, type StudioCopy } from "./language";
+import { useReducer, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   approveBriefRpc,
@@ -54,6 +55,8 @@ import {
   type PlanDesignProposalSummary,
 } from "./plan-design-panel";
 
+type Notice = (copy: StudioCopy) => string;
+
 type StudioSurfaceId =
   | "control_tower"
   | "bot_chat"
@@ -99,37 +102,13 @@ interface SpaceOverviewState {
   activeWorktreeCount: number;
 }
 
-const SURFACES: readonly { id: StudioSurfaceId; label: string; description: string }[] = [
-  {
-    id: "control_tower",
-    label: "Control Tower",
-    description: "Create isolated Spaces, instantiate Bots, and monitor Space health.",
-  },
-  {
-    id: "bot_chat",
-    label: "Bot Chat",
-    description: "Self-hosted Space-isolated Bot conversations, handoffs, and intra-Space delegations.",
-  },
-  {
-    id: "plan_design",
-    label: "Plan & Design",
-    description: "Split-pane co-creation room: Bot discussion, Project Documents, dual cross-check, and freeze.",
-  },
-  {
-    id: "execution",
-    label: "Execution",
-    description: "Orchestrator-managed Milestones, real worktree agent dispatch, and authorized merge delivery.",
-  },
-  {
-    id: "decision_inbox",
-    label: "Decision Inbox",
-    description: "Four-layer Decision Briefs awaiting human verdict (Ship / Fix Now / Ask / Defer).",
-  },
-  {
-    id: "governance",
-    label: "Governance",
-    description: "Space authority, pause/fault isolation, hard guardrails, templates, and Space-scoped Todos.",
-  },
+const SURFACES: readonly StudioSurfaceId[] = [
+  "control_tower",
+  "bot_chat",
+  "plan_design",
+  "execution",
+  "decision_inbox",
+  "governance",
 ];
 
 const PROFILES: readonly PipelineProfile[] = [
@@ -148,16 +127,19 @@ function slugify(value: string): string {
 }
 
 export function StudioSidebarItem({ openScreen }: PluginSidebarItemProps) {
+  const copy = useStudioCopy();
   return (
     <SidebarRow
       icon="Layers"
-      label="Studio"
+      label={copy.sidebar}
       onPress={() => openScreen({ screenId: STUDIO_SCREEN_ID })}
     />
   );
 }
 
 export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
+  const copy = useStudioCopy();
+  const { label, zh } = copy;
   const fetchStatus = useRpc(readStudioStatus);
   const fetchSpaces = useRpc(listSpacesRpc);
   const fetchBots = useRpc(listSpaceBotsRpc);
@@ -208,7 +190,11 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       updatedAt: string;
     }>
   >([]);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  // Keep notices in the current language even when an RPC spans a locale change.
+  const [feedback, setFeedback] = useReducer(
+    (_: Notice | null, notice: Notice) => notice,
+    null,
+  );
   const spaceReqSeqRef = useRef(0);
   const threadReqSeqRef = useRef(0);
 
@@ -239,7 +225,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         })
         .catch((error: unknown) => {
           if (seq !== threadReqSeqRef.current) return;
-          setFeedback(error instanceof Error ? error.message : String(error));
+          setFeedback((lang) => lang.error(error));
         });
     },
     [fetchThreadDetail],
@@ -271,7 +257,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         })
         .catch((error: unknown) => {
           if (reqSeq !== spaceReqSeqRef.current) return;
-          setFeedback(error instanceof Error ? error.message : String(error));
+          setFeedback((lang) => lang.error(error));
         });
     },
     [fetchBots, fetchDelegations, fetchOverview, fetchRealRuns, fetchThreads],
@@ -287,7 +273,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
           setSelectedSpaceId((prev) => preferredSpaceId ?? prev ?? spaceList.spaces[0]?.id ?? null);
         })
         .catch((error: unknown) => {
-          setFeedback(error instanceof Error ? error.message : String(error));
+          setFeedback((lang) => lang.error(error));
         });
     },
     [fetchBriefs, fetchSpaces, fetchStatus],
@@ -346,7 +332,6 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     visibleRealRuns.some((r) => r.status === "running") ||
     visibleThreads.some((t) => t.turnStatus === "running") ||
     visibleDelegations.some((d) => d.status === "running");
-  const currentSurface = SURFACES.find((item) => item.id === activeSurface) ?? SURFACES[0];
 
   useEffect(() => {
     if (!selectedSpaceId || !hasActiveAsyncWork) return;
@@ -364,7 +349,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const handleCreateSpace = useCallback(() => {
     const trimmed = newSpaceName.trim();
     if (!trimmed) {
-      setFeedback("Enter a Space name first.");
+      setFeedback((c) => c.spaceRequired);
       return;
     }
     const slug = slugify(trimmed);
@@ -377,11 +362,15 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     })
       .then((created) => {
         setNewSpaceName("");
-        setFeedback(`Created Space "${created.name}" (${created.defaultProfile}).`);
+        setFeedback(
+          (c) => c.zh
+            ? `已创建空间“${created.name}”（${c.label(created.defaultProfile)}）。`
+            : `Created space "${created.name}" (${c.label(created.defaultProfile)}).`,
+        );
         return refreshGlobal(created.id);
       })
       .catch((error: unknown) => {
-        setFeedback(error instanceof Error ? error.message : String(error));
+        setFeedback((lang) => lang.error(error));
       });
   }, [callCreateSpace, newSpaceName, newSpaceProfile, refreshGlobal]);
 
@@ -389,7 +378,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     if (!activeSpace) return;
     const trimmed = newBotName.trim();
     if (!trimmed) {
-      setFeedback("Enter a Bot name first.");
+      setFeedback((c) => c.botRequired);
       return;
     }
     void callCreateBot({
@@ -400,11 +389,15 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     })
       .then((created) => {
         setNewBotName("");
-        setFeedback(`Instantiated Bot "${created.name}" (${created.provider}/${created.model}).`);
+        setFeedback(
+          (c) => c.zh
+            ? `已创建 Bot “${created.name}”（${created.provider}/${created.model}）。`
+            : `Created Bot "${created.name}" (${created.provider}/${created.model}).`,
+        );
         return refreshSpace(activeSpace.id);
       })
       .catch((error: unknown) => {
-        setFeedback(error instanceof Error ? error.message : String(error));
+        setFeedback((lang) => lang.error(error));
       });
   }, [activeSpace, callCreateBot, newBotName, newBotTemplateId, refreshSpace]);
 
@@ -412,11 +405,11 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     if (!activeSpace) return;
     void callTogglePaused({ spaceId: activeSpace.id, paused: !activeSpace.paused })
       .then((updated) => {
-        setFeedback(`Space "${updated.name}" is now ${updated.paused ? "paused" : "operational"}.`);
+        setFeedback((c) => `${c.space} “${updated.name}” · ${updated.paused ? c.paused : c.operational}`);
         return Promise.all([refreshGlobal(updated.id), refreshSpace(updated.id)]);
       })
       .catch((error: unknown) => {
-        setFeedback(error instanceof Error ? error.message : String(error));
+        setFeedback((lang) => lang.error(error));
       });
   }, [activeSpace, callTogglePaused, refreshGlobal, refreshSpace]);
 
@@ -424,7 +417,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     if (!activeSpace) return;
     const trimmed = newProjectTitle.trim();
     if (!trimmed) {
-      setFeedback("Enter a Project title first.");
+      setFeedback((c) => c.projectRequired);
       return;
     }
     void callCreateProject({
@@ -435,22 +428,26 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     })
       .then((proj) => {
         setNewProjectTitle("");
-        setFeedback(`Created Project "${proj.title}" in Plan & Design phase.`);
+        setFeedback(
+          (c) => c.zh
+            ? `已创建项目“${proj.title}”，进入规划与设计阶段。`
+            : `Created project "${proj.title}" in Plan & Design.`,
+        );
         return refreshSpace(activeSpace.id);
       })
       .catch((error: unknown) => {
-        setFeedback(error instanceof Error ? error.message : String(error));
+        setFeedback((lang) => lang.error(error));
       });
   }, [activeSpace, callCreateProject, newProjectTitle, refreshSpace]);
 
   const handleSaveDraftDoc = useCallback(() => {
     if (!activeSpace || !visibleOverview?.projectId) {
-      setFeedback("Create a Project first.");
+      setFeedback((c) => c.createFirst);
       return;
     }
     const content = draftDocContent.trim();
     if (!content) {
-      setFeedback("Enter architecture/spec content first.");
+      setFeedback((c) => c.draftRequired);
       return;
     }
     void callSaveDraftDoc({
@@ -462,11 +459,15 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     })
       .then((saved) => {
         setDraftDocContent("");
-        setFeedback(`Saved draft ${saved.id} v${saved.version}.`);
+        setFeedback(
+          (c) => c.zh
+            ? `已保存草稿 ${saved.id} v${saved.version}。`
+            : `Saved draft ${saved.id} v${saved.version}.`,
+        );
         return refreshSpace(activeSpace.id);
       })
       .catch((error: unknown) => {
-        setFeedback(error instanceof Error ? error.message : String(error));
+        setFeedback((lang) => lang.error(error));
       });
   }, [activeSpace, callSaveDraftDoc, draftDocContent, draftDocKind, refreshSpace, visibleOverview]);
 
@@ -481,14 +482,18 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       })
         .then((created) => {
           setSelectedThreadId(created.threadId);
-          setFeedback(`Started thread "${created.title}" with ${created.botName}.`);
+          setFeedback(
+            (c) => c.zh
+              ? `已与 ${created.botName} 开始会话“${created.title}”。`
+              : `Started thread "${created.title}" with ${created.botName}.`,
+          );
           return Promise.all([
             refreshSpace(activeSpace.id),
             refreshThread(activeSpace.id, created.threadId),
           ]);
         })
         .catch((error: unknown) => {
-          setFeedback(error instanceof Error ? error.message : String(error));
+          setFeedback((lang) => lang.error(error));
         });
     },
     [activeSpace, callCreateThread, refreshSpace, refreshThread],
@@ -504,14 +509,14 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         body,
       })
         .then(() => {
-          setFeedback("Sent message to Space Bot (running in background)...");
+          setFeedback((c) => c.sent);
           return Promise.all([
             refreshSpace(activeSpace.id),
             refreshThread(activeSpace.id, threadId),
           ]);
         })
         .catch((error: unknown) => {
-          setFeedback(error instanceof Error ? error.message : String(error));
+          setFeedback((lang) => lang.error(error));
         });
     },
     [activeSpace, callSendChat, refreshSpace, refreshThread],
@@ -529,14 +534,18 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       })
         .then((handed) => {
           setSelectedThreadId(handed.threadId);
-          setFeedback(`Handed off project context to "${handed.title}".`);
+          setFeedback(
+            (c) => c.zh
+              ? `项目上下文已交接到“${handed.title}”。`
+              : `Handed off project context to "${handed.title}".`,
+          );
           return Promise.all([
             refreshSpace(activeSpace.id),
             refreshThread(activeSpace.id, handed.threadId),
           ]);
         })
         .catch((error: unknown) => {
-          setFeedback(error instanceof Error ? error.message : String(error));
+          setFeedback((lang) => lang.error(error));
         });
     },
     [activeSpace, callHandoffThread, refreshSpace, refreshThread],
@@ -555,11 +564,11 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         instructions,
       })
         .then((res) => {
-          setFeedback(`Dispatched intra-Space delegation ${res.delegationId} (${res.status}).`);
+          setFeedback((c) => `${c.delegations} · ${res.delegationId} (${c.label(res.status)})`);
           return refreshSpace(activeSpace.id);
         })
         .catch((error: unknown) => {
-          setFeedback(error instanceof Error ? error.message : String(error));
+          setFeedback((lang) => lang.error(error));
         });
     },
     [activeSpace, callDelegateTask, refreshSpace, selectedThreadId, visibleOverview],
@@ -575,15 +584,18 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         decision,
       })
         .then((res) => {
-          setFeedback(
-            res.status === "accepted"
-              ? `Accepted proposal into draft ${res.createdDocId} v${res.createdDocVersion}.`
-              : `Rejected proposal ${proposalId}.`,
-          );
+          setFeedback((c) => {
+            if (res.status !== "accepted") {
+              return c.zh ? `已拒绝提案 ${proposalId}。` : `Rejected proposal ${proposalId}.`;
+            }
+            return c.zh
+              ? `提案已采纳到草稿 ${res.createdDocId} v${res.createdDocVersion}。`
+              : `Accepted proposal into draft ${res.createdDocId} v${res.createdDocVersion}.`;
+          });
           return refreshSpace(activeSpace.id);
         })
         .catch((error: unknown) => {
-          setFeedback(error instanceof Error ? error.message : String(error));
+          setFeedback((lang) => lang.error(error));
         });
     },
     [activeSpace, callReviewProposal, refreshSpace, visibleOverview],
@@ -598,18 +610,22 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       spaceId: activeSpace.id,
       projectId: visibleOverview.projectId,
       revisionKind: isInitial ? "initial" : "normative",
-      milestoneTitle: "Milestone 1 · Core Delivery",
-      issueTitle: "Implement & verify frozen specification",
+      milestoneTitle: copy.initialMilestone,
+      issueTitle: copy.initialIssue,
       frozenBy: "studio-operator",
     })
       .then((res) => {
-        setFeedback(`Frozen immutable ProjectRevision ${res.revisionId} (#${res.revisionSeq}).`);
+        setFeedback(
+          (c) => c.zh
+            ? `已冻结项目版本 ${res.revisionId} (#${res.revisionSeq})。`
+            : `Frozen project revision ${res.revisionId} (#${res.revisionSeq}).`,
+        );
         return Promise.all([refreshGlobal(activeSpace.id), refreshSpace(activeSpace.id)]);
       })
       .catch((error: unknown) => {
-        setFeedback(error instanceof Error ? error.message : String(error));
+        setFeedback((lang) => lang.error(error));
       });
-  }, [activeSpace, callFreezeRevision, refreshGlobal, refreshSpace, visibleOverview]);
+  }, [activeSpace, copy, callFreezeRevision, refreshGlobal, refreshSpace, visibleOverview]);
 
   const handleGrantDelivery = useCallback(() => {
     if (!activeSpace || !visibleOverview?.projectId) return;
@@ -620,10 +636,14 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       ttlMinutes: 10,
     })
       .then((grant) => {
-        setFeedback(`Issued explicit delivery grant ${grant.grantId} (expires ${grant.expiresAt}).`);
+        setFeedback(
+          (c) => c.zh
+            ? `已授权交付 ${grant.grantId}，有效期至 ${grant.expiresAt}。`
+            : `Issued delivery grant ${grant.grantId} (expires ${grant.expiresAt}).`,
+        );
       })
       .catch((error: unknown) => {
-        setFeedback(error instanceof Error ? error.message : String(error));
+        setFeedback((lang) => lang.error(error));
       });
   }, [activeSpace, callGrantDelivery, visibleOverview]);
 
@@ -631,7 +651,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     if (!activeSpace || !visibleOverview?.projectId) return;
     const trimmed = repoLocalPath.trim();
     if (!trimmed) {
-      setFeedback("Enter a local Git repository path first.");
+      setFeedback((c) => c.pathRequired);
       return;
     }
     const slug = trimmed.split("/").filter(Boolean).pop() ?? "primary-repo";
@@ -645,11 +665,15 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       deliveryAdapter: "direct_merge",
     })
       .then((bound) => {
-        setFeedback(`Bound Git repo "${bound.repoSlug}" (${bound.defaultBranch}).`);
+        setFeedback(
+          (c) => c.zh
+            ? `已绑定 Git 仓库“${bound.repoSlug}”（${bound.defaultBranch}）。`
+            : `Bound Git repo "${bound.repoSlug}" (${bound.defaultBranch}).`,
+        );
         return refreshSpace(activeSpace.id);
       })
       .catch((error: unknown) => {
-        setFeedback(error instanceof Error ? error.message : String(error));
+        setFeedback((lang) => lang.error(error));
       });
   }, [activeSpace, callBindRepo, refreshSpace, repoDefaultBranch, repoLocalPath, visibleOverview]);
 
@@ -669,12 +693,14 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       })
         .then((run) => {
           setFeedback(
-            `Dispatched real agent ${run.agentId ?? "pending"} in worktree branch ${run.branchName}.`,
+            (c) => c.zh
+              ? `已派开发助手 ${run.agentId ?? c.pending} 到工作树分支 ${run.branchName}。`
+              : `Dispatched agent ${run.agentId ?? c.pending} in worktree branch ${run.branchName}.`,
           );
           return Promise.all([refreshGlobal(activeSpace.id), refreshSpace(activeSpace.id)]);
         })
         .catch((error: unknown) => {
-          setFeedback(error instanceof Error ? error.message : String(error));
+          setFeedback((lang) => lang.error(error));
         });
     },
     [
@@ -699,14 +725,17 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       })
         .then((res) => {
           setFeedback(
-            res.delivered
-              ? `Delivered merge ${res.mergedCommitSha?.slice(0, 12) ?? ""} (worktree cleaned: ${res.worktreeCleaned}${res.cleanupWarning ? `, warning: ${res.cleanupWarning}` : ""}).`
-              : `Delivery blocked: ${res.reason}`,
+            (c) => {
+              if (!res.delivered) return `${c.deliveryBlocked}: ${c.error(res.reason)}`;
+              const sha = res.mergedCommitSha?.slice(0, 12) ?? "";
+              const cleanup = res.worktreeCleaned ? c.cleaned : c.retained;
+              return `${c.merged} ${sha} · ${cleanup}${res.cleanupWarning ? ` · ${c.warning}: ${c.error(res.cleanupWarning)}` : ""}`;
+            },
           );
           return Promise.all([refreshGlobal(activeSpace.id), refreshSpace(activeSpace.id)]);
         })
         .catch((error: unknown) => {
-          setFeedback(error instanceof Error ? error.message : String(error));
+          setFeedback((lang) => lang.error(error));
         });
     },
     [activeSpace, callShipMerge, refreshGlobal, refreshSpace],
@@ -726,15 +755,15 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       })
         .then((res) => {
           setFeedback(
-            res.approved
-              ? `Decision recorded (${verdict}) for ${briefId}.`
-              : `Decision rejected: ${res.reason}`,
+            (c) => res.approved
+              ? `${c.recorded}: ${c[verdict]} · ${briefId}`
+              : `${c.decisionRejected}: ${c.error(res.reason)}`,
           );
           const nextId = activeSpace?.id ?? null;
           return Promise.all([refreshGlobal(nextId), refreshSpace(nextId)]);
         })
         .catch((error: unknown) => {
-          setFeedback(error instanceof Error ? error.message : String(error));
+          setFeedback((lang) => lang.error(error));
         });
     },
     [activeSpace, callApproveBrief, pendingBriefs, refreshGlobal, refreshSpace],
@@ -751,11 +780,11 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     })
       .then((todo) => {
         setNewTodoTitle("");
-        setFeedback(`Added Space-scoped Todo "${todo.title}".`);
+        setFeedback((c) => c.zh ? `已添加空间待办“${todo.title}”。` : `Added space todo "${todo.title}".`);
         return refreshSpace(activeSpace.id);
       })
       .catch((error: unknown) => {
-        setFeedback(error instanceof Error ? error.message : String(error));
+        setFeedback((lang) => lang.error(error));
       });
   }, [activeSpace, callCreateTodo, newTodoTitle, refreshSpace]);
 
@@ -894,32 +923,32 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         <Text style={styles.title}>Paseo Studio</Text>
         <Text style={styles.subtitle}>
           {status
-            ? `Host ${status.hostId} · Schema v${status.schemaVersion} · Spaces ${status.spaceCount} · Active Runs ${status.activeRunCount} · Pending Briefs ${status.pendingBriefCount}`
-            : "Connecting to Paseo Studio runtime..."}
+            ? `${copy.host} ${status.hostId} · ${copy.schema} v${status.schemaVersion} · ${copy.spaces} ${status.spaceCount} · ${copy.runs} ${status.activeRunCount} · ${copy.briefs} ${status.pendingBriefCount}`
+            : copy.connecting}
         </Text>
       </View>
 
       {feedback ? (
         <View style={styles.banner}>
-          <Text style={styles.bannerText}>{feedback}</Text>
+          <Text style={styles.bannerText}>{feedback(copy)}</Text>
         </View>
       ) : null}
 
       <View style={styles.tabRow}>
         {SURFACES.map((surface) => {
-          const isActive = surface.id === activeSurface;
+          const isActive = surface === activeSurface;
           const badge =
-            surface.id === "decision_inbox" && pendingBriefs.length > 0
+            surface === "decision_inbox" && pendingBriefs.length > 0
               ? ` (${pendingBriefs.length})`
               : "";
           return (
             <Pressable
-              key={surface.id}
-              onPress={() => setActiveSurface(surface.id)}
+              key={surface}
+              onPress={() => setActiveSurface(surface)}
               style={[styles.tab, isActive ? styles.tabActive : null]}
             >
               <Text style={styles.tabLabel}>
-                {surface.label}
+                {copy[surface]}
                 {badge}
               </Text>
             </Pressable>
@@ -938,7 +967,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
                 style={[styles.tab, selected ? styles.tabActive : null]}
               >
                 <Text style={styles.tabLabel}>
-                  {space.name} ({space.paused ? "paused" : space.defaultProfile})
+                  {space.name} ({label(space.paused ? "paused" : space.defaultProfile)})
                 </Text>
               </Pressable>
             );
@@ -949,11 +978,11 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       {activeSurface === "control_tower" ? (
         <View>
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Create Isolated Space</Text>
+            <Text style={styles.cardTitle}>{copy.createSpaceTitle}</Text>
             <TextInput
               value={newSpaceName}
               onChangeText={setNewSpaceName}
-              placeholder="Space name (e.g. Personal Lab)"
+              placeholder={copy.spaceName}
               placeholderTextColor={theme.colors.foregroundMuted}
               style={styles.input}
             />
@@ -964,13 +993,13 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
                   onPress={() => setNewSpaceProfile(profile)}
                   style={[styles.tab, newSpaceProfile === profile ? styles.tabActive : null]}
                 >
-                  <Text style={styles.tabLabel}>{profile}</Text>
+                  <Text style={styles.tabLabel}>{label(profile)}</Text>
                 </Pressable>
               ))}
             </View>
             <View style={styles.btnRow}>
               <Pressable onPress={handleCreateSpace} style={styles.primaryBtn}>
-                <Text style={styles.primaryBtnText}>+ Create Space</Text>
+                <Text style={styles.primaryBtnText}>{copy.createSpace}</Text>
               </Pressable>
             </View>
           </View>
@@ -978,20 +1007,20 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
           {activeSpace ? (
             <View style={styles.card}>
               <Text style={styles.cardTitle}>
-                Space: {activeSpace.name} · Bots ({visibleBots.length})
+                {copy.space}: {activeSpace.name} · Bot ({visibleBots.length})
               </Text>
               <Text style={styles.cardBody}>
-                Authority Host: {activeSpace.authorityHostId} · Isolation: {activeSpace.isolationMode}
+                {copy.authority}: {activeSpace.authorityHostId} · {copy.isolation}: {label(activeSpace.isolationMode)}
               </Text>
               {visibleBots.map((bot) => (
                 <Text key={bot.id} style={styles.cardBody}>
-                  • {bot.name} [{bot.kind}] — {bot.provider}/{bot.model} ({bot.thinkingOptionId})
+                  • {bot.name} [{label(bot.kind)}] — {bot.provider}/{bot.model} ({label(bot.thinkingOptionId)})
                 </Text>
               ))}
               <TextInput
                 value={newBotName}
                 onChangeText={setNewBotName}
-                placeholder="New Bot name (e.g. Lead Orchestrator)"
+                placeholder={copy.botName}
                 placeholderTextColor={theme.colors.foregroundMuted}
                 style={styles.input}
               />
@@ -1002,13 +1031,13 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
                     onPress={() => setNewBotTemplateId(tpl.id)}
                     style={[styles.tab, newBotTemplateId === tpl.id ? styles.tabActive : null]}
                   >
-                    <Text style={styles.tabLabel}>{tpl.title}</Text>
+                    <Text style={styles.tabLabel}>{label(tpl.id, tpl.title)}</Text>
                   </Pressable>
                 ))}
               </View>
               <View style={styles.btnRow}>
                 <Pressable onPress={handleCreateBot} style={styles.primaryBtn}>
-                  <Text style={styles.primaryBtnText}>+ Instantiate Bot</Text>
+                  <Text style={styles.primaryBtnText}>{copy.createBot}</Text>
                 </Pressable>
               </View>
             </View>
@@ -1019,7 +1048,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       {activeSurface === "bot_chat" && activeSpace ? (
         <View>
           <BotChatPanel
-            title={`Self-Hosted Bot Chat · ${activeSpace.name}`}
+            title={`${copy.bot_chat} · ${activeSpace.name}`}
             bots={visibleBots}
             threads={visibleThreads}
             selectedThreadId={selectedThreadId}
@@ -1036,11 +1065,11 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
           {visibleDelegations.length > 0 ? (
             <View style={styles.card}>
               <Text style={styles.cardTitle}>
-                Intra-Space Delegations ({visibleDelegations.length})
+                {copy.delegations} ({visibleDelegations.length})
               </Text>
               {visibleDelegations.slice(0, 5).map((del) => (
                 <Text key={del.id} style={styles.cardBody}>
-                  • [{del.status}] {del.title} ({del.fromBotId} → {del.toBotId})
+                  • [{label(del.status)}] {del.title} ({del.fromBotId} → {del.toBotId})
                   {del.receiptSummary ? `: ${del.receiptSummary.slice(0, 120)}` : ""}
                 </Text>
               ))}
@@ -1052,7 +1081,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       {activeSurface === "plan_design" ? (
         <View>
           <PlanDesignPanel
-            projectTitle={visibleOverview?.projectTitle ?? "New Project"}
+            projectTitle={visibleOverview?.projectId ? visibleOverview.projectTitle : copy.newProject}
             latestRevisionId={visibleOverview?.latestRevisionId ?? null}
             executionBaselineRevisionId={visibleOverview?.executionBaselineRevisionId ?? null}
             documents={visibleOverview?.documents ?? []}
@@ -1062,7 +1091,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             leftPaneChat={
               activeSpace && planProjectId ? (
                 <BotChatPanel
-                  title="Co-Creation Discussion"
+                  title={copy.discussion}
                   bots={visibleBots}
                   threads={planThreads}
                   selectedThreadId={planSelectedThreadId}
@@ -1086,19 +1115,19 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
           />
           {activeSpace ? (
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>Plan & Design Controls</Text>
+              <Text style={styles.cardTitle}>{copy.planControls}</Text>
               {!visibleOverview?.projectId ? (
                 <View>
                   <TextInput
                     value={newProjectTitle}
                     onChangeText={setNewProjectTitle}
-                    placeholder="Project title"
+                    placeholder={copy.projectTitle}
                     placeholderTextColor={theme.colors.foregroundMuted}
                     style={styles.input}
                   />
                   <View style={styles.btnRow}>
                     <Pressable onPress={handleCreateProject} style={styles.primaryBtn}>
-                      <Text style={styles.primaryBtnText}>+ Create Project</Text>
+                      <Text style={styles.primaryBtnText}>{copy.createProject}</Text>
                     </Pressable>
                   </View>
                 </View>
@@ -1111,51 +1140,51 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
                         onPress={() => setDraftDocKind(kind)}
                         style={[styles.tab, draftDocKind === kind ? styles.tabActive : null]}
                       >
-                        <Text style={styles.tabLabel}>{kind}</Text>
+                        <Text style={styles.tabLabel}>{label(kind)}</Text>
                       </Pressable>
                     ))}
                   </View>
                   <TextInput
                     value={draftDocContent}
                     onChangeText={setDraftDocContent}
-                    placeholder={`Draft ${draftDocKind} notes...`}
+                    placeholder={zh ? `填写${label(draftDocKind)}草稿…` : `Draft ${label(draftDocKind)} notes...`}
                     placeholderTextColor={theme.colors.foregroundMuted}
                     multiline
                     style={styles.input}
                   />
                   <View style={styles.btnRow}>
                     <Pressable onPress={handleSaveDraftDoc} style={styles.primaryBtn}>
-                      <Text style={styles.primaryBtnText}>Save Draft ({draftDocKind})</Text>
+                      <Text style={styles.primaryBtnText}>{copy.saveDraft} ({label(draftDocKind)})</Text>
                     </Pressable>
                     <Pressable onPress={handleFreezeRevision} style={styles.tab}>
-                      <Text style={styles.tabLabel}>Freeze ProjectRevision</Text>
+                      <Text style={styles.tabLabel}>{copy.freeze}</Text>
                     </Pressable>
                   </View>
                   <Text style={[styles.cardTitle, { marginTop: 12 }]}>
-                    Bound Repositories ({visibleOverview.repoBindings.length})
+                    {copy.repositories} ({visibleOverview.repoBindings.length})
                   </Text>
                   {visibleOverview.repoBindings.map((repo) => (
                     <Text key={repo.id} style={styles.cardBody}>
-                      • {repo.repoSlug} ({repo.defaultBranch}, {repo.deliveryAdapter})
+                      • {repo.repoSlug} ({repo.defaultBranch}, {label(repo.deliveryAdapter)})
                     </Text>
                   ))}
                   <TextInput
                     value={repoLocalPath}
                     onChangeText={setRepoLocalPath}
-                    placeholder="Local Git repository path"
+                    placeholder={copy.repoPath}
                     placeholderTextColor={theme.colors.foregroundMuted}
                     style={styles.input}
                   />
                   <TextInput
                     value={repoDefaultBranch}
                     onChangeText={setRepoDefaultBranch}
-                    placeholder="Default branch (main)"
+                    placeholder={copy.defaultBranch}
                     placeholderTextColor={theme.colors.foregroundMuted}
                     style={styles.input}
                   />
                   <View style={styles.btnRow}>
                     <Pressable onPress={handleBindRepo} style={styles.tab}>
-                      <Text style={styles.tabLabel}>Bind Git Repository</Text>
+                      <Text style={styles.tabLabel}>{copy.bindRepo}</Text>
                     </Pressable>
                   </View>
                 </View>
@@ -1168,42 +1197,42 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       {activeSurface === "execution" ? (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>
-            {currentSurface?.label ?? "Execution"}
+            {copy.execution}
             {activeSpace ? ` · ${activeSpace.name}` : ""}
           </Text>
           <Text style={styles.cardBody}>
             {visibleOverview?.milestones.length
-              ? `Active Project: ${visibleOverview.projectTitle} (Baseline ${visibleOverview.executionBaselineRevisionId ?? "unfrozen"})`
-              : "Freeze a ProjectRevision in Plan & Design to populate Milestones."}
+              ? `${copy.activeProject}: ${visibleOverview.projectTitle} (${copy.baseline} ${visibleOverview.executionBaselineRevisionId ?? copy.unfrozen})`
+              : copy.noMilestones}
           </Text>
           <TextInput
             value={agentProvider}
             onChangeText={setAgentProvider}
-            placeholder="Coding agent provider/model (e.g. codex/gpt-6-luna)"
+            placeholder={copy.agentProvider}
             placeholderTextColor={theme.colors.foregroundMuted}
             style={styles.input}
           />
           <TextInput
             value={agentModeId}
             onChangeText={setAgentModeId}
-            placeholder="Agent permission mode (e.g. auto)"
+            placeholder={copy.agentMode}
             placeholderTextColor={theme.colors.foregroundMuted}
             style={styles.input}
           />
           <TextInput
             value={agentThinkingId}
             onChangeText={setAgentThinkingId}
-            placeholder="Reasoning level (e.g. medium / high)"
+            placeholder={copy.reasoning}
             placeholderTextColor={theme.colors.foregroundMuted}
             style={styles.input}
           />
           {(visibleOverview?.milestones ?? []).map((ms) => (
             <View key={ms.id} style={styles.card}>
               <Text style={styles.cardTitle}>
-                M{ms.seq}: {ms.title} [{ms.status}]
+                M{ms.seq}: {ms.title} [{label(ms.status)}]
               </Text>
               <Text style={styles.cardBody}>
-                Preview Manifest: {ms.previewManifestHash ? ms.previewManifestHash.slice(0, 12) : "not built"}
+                {copy.manifest}: {ms.previewManifestHash ? ms.previewManifestHash.slice(0, 12) : copy.notBuilt}
               </Text>
               <View style={styles.btnRow}>
                 <Pressable
@@ -1211,7 +1240,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
                   style={styles.primaryBtn}
                 >
                   <Text style={styles.primaryBtnText}>
-                    Dispatch Real Agent in Worktree
+                    {copy.dispatch}
                   </Text>
                 </Pressable>
               </View>
@@ -1220,23 +1249,23 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
           {visibleRealRuns.map((run) => (
             <View key={run.runId} style={styles.card}>
               <Text style={styles.cardTitle}>
-                Run {run.runId} [{run.stage}] · {run.provider}
+                {copy.run} {run.runId} [{label(run.stage)}] · {run.provider}
               </Text>
               <Text style={styles.cardBody}>
-                Branch: {run.branchName} · Commit: {run.candidateSha ? run.candidateSha.slice(0, 12) : "pending"}
+                {copy.branch}: {run.branchName} · {copy.commit}: {run.candidateSha ? run.candidateSha.slice(0, 12) : copy.pending}
               </Text>
               <Text style={styles.cardBody}>
-                Preview: {run.previewUrl ?? "none"} · Changed files: {run.changedFiles.length}
+                {copy.preview}: {run.previewUrl ?? copy.none} · {copy.changed}: {run.changedFiles.length}
               </Text>
-              {run.error ? <Text style={styles.cardBody}>Error: {run.error}</Text> : null}
+              {run.error ? <Text style={styles.cardBody}>{copy.errorTitle}: {copy.error(run.error)}</Text> : null}
               {run.stage === "awaiting_decision" ? (
                 <View style={styles.btnRow}>
                   <Pressable onPress={handleGrantDelivery} style={styles.tab}>
-                    <Text style={styles.tabLabel}>Grant Delivery Auth</Text>
+                    <Text style={styles.tabLabel}>{copy.grant}</Text>
                   </Pressable>
                   <Pressable onPress={() => handleShipMerge(run.runId)} style={styles.primaryBtn}>
                     <Text style={styles.primaryBtnText}>
-                      Ship Approved Merge & Clean Worktree
+                      {copy.merge}
                     </Text>
                   </Pressable>
                 </View>
@@ -1273,29 +1302,29 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             fontSize={theme.fontSize}
           />
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Space Controls & Scoped Todos</Text>
+            <Text style={styles.cardTitle}>{copy.spaceControls}</Text>
             <View style={styles.btnRow}>
               <Pressable onPress={handleTogglePaused} style={styles.tab}>
                 <Text style={styles.tabLabel}>
-                  {activeSpace.paused ? "Resume Space" : "Pause Space (Fault Isolation)"}
+                  {activeSpace.paused ? copy.resume : copy.pause}
                 </Text>
               </Pressable>
             </View>
             <TextInput
               value={newTodoTitle}
               onChangeText={setNewTodoTitle}
-              placeholder="Add Space-scoped Todo..."
+              placeholder={copy.todoPlaceholder}
               placeholderTextColor={theme.colors.foregroundMuted}
               style={[styles.input, { marginTop: 10 }]}
             />
             <View style={styles.btnRow}>
               <Pressable onPress={handleCreateTodo} style={styles.primaryBtn}>
-                <Text style={styles.primaryBtnText}>+ Add Todo</Text>
+                <Text style={styles.primaryBtnText}>{copy.addTodo}</Text>
               </Pressable>
             </View>
             {(visibleOverview?.todos ?? []).map((todo) => (
               <Text key={todo.id} style={styles.cardBody}>
-                • [{todo.status}] {todo.title}
+                • [{label(todo.status)}] {todo.title}
               </Text>
             ))}
           </View>
