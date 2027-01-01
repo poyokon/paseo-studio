@@ -16,6 +16,9 @@ import {
   type StudioStatus,
 } from "../shared/studio";
 import { BUILTIN_ROLE_TEMPLATES } from "../shared/templates";
+import { DecisionInboxPanel } from "./decision-inbox-panel";
+import { GovernancePanel } from "./governance-panel";
+import { PlanDesignPanel } from "./plan-design-panel";
 
 type StudioSurfaceId =
   | "control_tower"
@@ -112,6 +115,18 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const currentSurface = SURFACES.find((item) => item.id === activeSurface) ?? SURFACES[0];
   const activeSpace = spaces.find((s) => s.id === selectedSpaceId) ?? null;
   const visibleBots = activeSpace ? bots : [];
+
+  const panelColors = useMemo(
+    () => ({
+      surface1: theme.colors.surface1,
+      surface2: theme.colors.surface2,
+      border: theme.colors.border,
+      foreground: theme.colors.foreground,
+      foregroundMuted: theme.colors.foregroundMuted,
+      accent: theme.colors.accent,
+    }),
+    [theme],
+  );
 
   const styles = useMemo(
     () => ({
@@ -225,32 +240,68 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         </View>
       ) : null}
 
-      {currentSurface ? (
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>{currentSurface.label}</Text>
-          <Text style={styles.cardBody}>{currentSurface.description}</Text>
-        </View>
+      {activeSurface === "decision_inbox" ? (
+        <DecisionInboxPanel
+          items={[]}
+          compact={layout.compact}
+          colors={panelColors}
+          fontSize={theme.fontSize}
+        />
       ) : null}
 
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>
-          {activeSpace ? `Space: ${activeSpace.name}` : "Spaces"}
-        </Text>
-        {activeSpace ? (
-          <Text style={styles.cardBody}>
-            Authority Host: {activeSpace.authorityHostId} · Isolation: {activeSpace.isolationMode} · Bots: {visibleBots.length}
+      {activeSurface === "plan_design" ? (
+        <PlanDesignPanel
+          projectTitle={activeSpace ? `${activeSpace.name} Project` : "New Project"}
+          latestRevisionId={null}
+          executionBaselineRevisionId={null}
+          documents={[]}
+          pendingDraftProposalCount={0}
+          compact={layout.compact}
+          colors={panelColors}
+          fontSize={theme.fontSize}
+        />
+      ) : null}
+
+      {activeSurface === "governance" && activeSpace ? (
+        <GovernancePanel
+          spaceName={activeSpace.name}
+          authorityHostId={activeSpace.authorityHostId}
+          isolationMode={activeSpace.isolationMode}
+          profile={activeSpace.defaultProfile}
+          paused={activeSpace.paused}
+          faultCount={activeSpace.faultCount}
+          guardrailRuleCount={5}
+          openAlertCount={0}
+          activeWorktreeCount={0}
+          compact={layout.compact}
+          colors={panelColors}
+          fontSize={theme.fontSize}
+        />
+      ) : null}
+
+      {activeSurface === "control_tower" || activeSurface === "execution" ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>
+            {currentSurface?.label ?? "Control Tower"}
+            {activeSpace ? ` · ${activeSpace.name}` : ""}
           </Text>
-        ) : (
-          <Text style={styles.cardBody}>
-            No Spaces configured yet. Create an isolated Space to instantiate Orchestrator and Specialist Bots.
-          </Text>
-        )}
-        {visibleBots.map((bot) => (
-          <Text key={bot.id} style={styles.cardBody}>
-            • {bot.name} [{bot.kind}] — {bot.provider}/{bot.model} ({bot.thinkingOptionId})
-          </Text>
-        ))}
-      </View>
+          <Text style={styles.cardBody}>{currentSurface?.description}</Text>
+          {activeSpace ? (
+            <Text style={styles.cardBody}>
+              Authority Host: {activeSpace.authorityHostId} · Isolation: {activeSpace.isolationMode} · Bots: {visibleBots.length}
+            </Text>
+          ) : (
+            <Text style={styles.cardBody}>
+              No Spaces configured yet. Create an isolated Space to instantiate Orchestrator and Specialist Bots.
+            </Text>
+          )}
+          {visibleBots.map((bot) => (
+            <Text key={bot.id} style={styles.cardBody}>
+              • {bot.name} [{bot.kind}] — {bot.provider}/{bot.model} ({bot.thinkingOptionId})
+            </Text>
+          ))}
+        </View>
+      ) : null}
 
       {activeSurface === "governance" ? (
         <View style={styles.card}>

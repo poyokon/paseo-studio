@@ -512,6 +512,100 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 5,
+    name: "m5_personal_tools_ledger_and_design",
+    up(db) {
+      db.exec(`
+        CREATE TABLE studio_todos (
+          id TEXT PRIMARY KEY,
+          space_scope TEXT NOT NULL,
+          title TEXT NOT NULL,
+          linked_project_id TEXT,
+          linked_issue_id TEXT,
+          assignee_bot_id TEXT,
+          status TEXT NOT NULL CHECK (status IN ('open', 'done', 'closed')),
+          delete_token TEXT,
+          delete_token_expires_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX idx_studio_todos_scope ON studio_todos (space_scope, status);
+
+        CREATE TABLE prompt_bookmarks (
+          id TEXT PRIMARY KEY,
+          space_scope TEXT NOT NULL,
+          label TEXT NOT NULL,
+          prompt_text TEXT NOT NULL,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE session_outlines (
+          id TEXT PRIMARY KEY,
+          space_scope TEXT NOT NULL,
+          thread_id TEXT NOT NULL UNIQUE,
+          chapters_json TEXT NOT NULL,
+          notes_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE token_ledger (
+          id TEXT PRIMARY KEY,
+          space_scope TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          model TEXT NOT NULL,
+          turn_key TEXT NOT NULL UNIQUE,
+          input_tokens INTEGER NOT NULL DEFAULT 0,
+          output_tokens INTEGER NOT NULL DEFAULT 0,
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          recorded_at TEXT NOT NULL
+        );
+
+        CREATE TABLE model_fingerprints (
+          id TEXT PRIMARY KEY,
+          provider TEXT NOT NULL,
+          model TEXT NOT NULL,
+          baseline_signature TEXT,
+          observed_signature TEXT,
+          status TEXT NOT NULL CHECK (status IN ('unknown', 'matched', 'drifted')),
+          probed_at TEXT NOT NULL
+        );
+
+        CREATE TABLE design_assets (
+          id TEXT PRIMARY KEY,
+          space_scope TEXT NOT NULL,
+          title TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('scan', 'image', 'rule')),
+          rules_json TEXT NOT NULL,
+          adopted_project_id TEXT,
+          adopted_proposal_id TEXT,
+          status TEXT NOT NULL CHECK (status IN ('raw', 'reviewed', 'adopted', 'reverted')),
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE insight_analyses (
+          id TEXT PRIMARY KEY,
+          space_scope TEXT NOT NULL,
+          target_dir TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('completed', 'failed')),
+          created_at TEXT NOT NULL
+        );
+      `);
+    },
+    down(db) {
+      db.exec(`
+        DROP TABLE IF EXISTS insight_analyses;
+        DROP TABLE IF EXISTS design_assets;
+        DROP TABLE IF EXISTS model_fingerprints;
+        DROP TABLE IF EXISTS token_ledger;
+        DROP TABLE IF EXISTS session_outlines;
+        DROP TABLE IF EXISTS prompt_bookmarks;
+        DROP TABLE IF EXISTS studio_todos;
+      `);
+    },
+  },
 ];
 
 function ensureMigrationsTable(db: DatabaseSync): void {
