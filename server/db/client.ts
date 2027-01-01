@@ -13,6 +13,7 @@ export class StudioDatabase {
   public readonly hostId: string;
   public readonly dbPath: string;
   private closed = false;
+  private txDepth = 0;
 
   public constructor(options: StudioDatabaseOptions) {
     this.hostId = options.hostId;
@@ -51,14 +52,44 @@ export class StudioDatabase {
   }
 
   public transaction<T>(fn: () => T): T {
+    if (this.txDepth > 0) {
+      const sp = `sp_${this.txDepth}`;
+      // Only bump depth after the SAVEPOINT actually succeeds so a failure never leaks depth.
+      this.db.exec(`SAVEPOINT ${sp}`);
+      this.txDepth += 1;
+      try {
+        const result = fn();
+        this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+        return result;
+      } catch (error) {
+        try {
+          this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+          this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+        } catch {
+          // Preserve the original error.
+        }
+        throw error;
+      } finally {
+        this.txDepth -= 1;
+      }
+    }
+
+    // Only mark the outer transaction active after BEGIN IMMEDIATE succeeds (e.g. not SQLITE_BUSY).
     this.db.exec("BEGIN IMMEDIATE");
+    this.txDepth = 1;
     try {
       const result = fn();
       this.db.exec("COMMIT");
       return result;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Preserve the original error.
+      }
       throw error;
+    } finally {
+      this.txDepth = 0;
     }
   }
 

@@ -9,25 +9,35 @@ import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   approveBriefRpc,
   bindProjectRepoRpc,
+  type BotMessageViewDto,
   type BotSummary,
+  type BotThreadSummaryDto,
+  createBotThreadRpc,
   createProjectRpc,
   createSpaceBotRpc,
   createSpaceRpc,
   createSpaceTodoRpc,
   type DecisionInboxSummary,
   type DecisionVerdict,
+  delegateBotTaskRpc,
   dispatchRealMilestoneRpc,
   freezeRevisionRpc,
   grantDeliveryAuthorizationRpc,
+  handoffBotThreadRpc,
+  listBotThreadsRpc,
+  listDelegationsRpc,
   listPendingBriefsRpc,
   listRealRunsRpc,
   listSpaceBotsRpc,
   listSpacesRpc,
   type PipelineProfile,
+  readBotThreadRpc,
   readSpaceOverviewRpc,
   readStudioStatus,
   type RealRunSnapshotDto,
+  reviewDraftProposalRpc,
   saveDraftDocRpc,
+  sendBotChatMessageRpc,
   shipApprovedMergeRpc,
   type SpaceSummary,
   STUDIO_SCREEN_ID,
@@ -35,16 +45,33 @@ import {
   toggleSpacePausedRpc,
 } from "../shared/studio";
 import { BUILTIN_ROLE_TEMPLATES } from "../shared/templates";
+import { BotChatPanel } from "./bot-chat-panel";
 import { DecisionInboxPanel } from "./decision-inbox-panel";
 import { GovernancePanel } from "./governance-panel";
-import { PlanDesignPanel, type PlanDesignDocSummary } from "./plan-design-panel";
+import {
+  type PlanDesignCrossCheckSummary,
+  type PlanDesignDocSummary,
+  PlanDesignPanel,
+  type PlanDesignProposalSummary,
+} from "./plan-design-panel";
 
 type StudioSurfaceId =
   | "control_tower"
-  | "decision_inbox"
+  | "bot_chat"
   | "plan_design"
   | "execution"
+  | "decision_inbox"
   | "governance";
+
+type DocKindOption = "overview" | "architecture" | "adr" | "lint_contract" | "acceptance";
+
+const DOC_KINDS: readonly DocKindOption[] = [
+  "overview",
+  "architecture",
+  "adr",
+  "lint_contract",
+  "acceptance",
+];
 
 interface SpaceOverviewState {
   projectId: string | null;
@@ -59,6 +86,8 @@ interface SpaceOverviewState {
     previewManifestHash: string | null;
   }>;
   documents: PlanDesignDocSummary[];
+  draftProposals: PlanDesignProposalSummary[];
+  crossChecks: PlanDesignCrossCheckSummary[];
   repoBindings: Array<{
     id: string;
     repoSlug: string;
@@ -79,19 +108,24 @@ const SURFACES: readonly { id: StudioSurfaceId; label: string; description: stri
     description: "Create isolated Spaces, instantiate Bots, and monitor Space health.",
   },
   {
-    id: "decision_inbox",
-    label: "Decision Inbox",
-    description: "Four-layer Decision Briefs awaiting human verdict (Ship / Fix Now / Ask / Defer).",
+    id: "bot_chat",
+    label: "Bot Chat",
+    description: "Self-hosted Space-isolated Bot conversations, handoffs, and intra-Space delegations.",
   },
   {
     id: "plan_design",
     label: "Plan & Design",
-    description: "Create a Project, edit Project Documents, and atomically freeze ProjectRevision.",
+    description: "Split-pane co-creation room: Bot discussion, Project Documents, dual cross-check, and freeze.",
   },
   {
     id: "execution",
     label: "Execution",
-    description: "Orchestrator-managed Milestones, deterministic runner gates, and Decision Brief dispatch.",
+    description: "Orchestrator-managed Milestones, real worktree agent dispatch, and authorized merge delivery.",
+  },
+  {
+    id: "decision_inbox",
+    label: "Decision Inbox",
+    description: "Four-layer Decision Briefs awaiting human verdict (Ship / Fix Now / Ask / Defer).",
   },
   {
     id: "governance",
@@ -144,6 +178,14 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const callShipMerge = useRpc(shipApprovedMergeRpc);
   const callApproveBrief = useRpc(approveBriefRpc);
   const callCreateTodo = useRpc(createSpaceTodoRpc);
+  const callCreateThread = useRpc(createBotThreadRpc);
+  const fetchThreads = useRpc(listBotThreadsRpc);
+  const fetchThreadDetail = useRpc(readBotThreadRpc);
+  const callSendChat = useRpc(sendBotChatMessageRpc);
+  const callHandoffThread = useRpc(handoffBotThreadRpc);
+  const callDelegateTask = useRpc(delegateBotTaskRpc);
+  const fetchDelegations = useRpc(listDelegationsRpc);
+  const callReviewProposal = useRpc(reviewDraftProposalRpc);
 
   const [activeSurface, setActiveSurface] = useState<StudioSurfaceId>("control_tower");
   const [status, setStatus] = useState<StudioStatus | null>(null);
@@ -153,8 +195,24 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const [pendingBriefs, setPendingBriefs] = useState<DecisionInboxSummary[]>([]);
   const [overview, setOverview] = useState<SpaceOverviewState | null>(null);
   const [realRuns, setRealRuns] = useState<RealRunSnapshotDto[]>([]);
+  const [threads, setThreads] = useState<BotThreadSummaryDto[]>([]);
+  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [activeThreadDetail, setActiveThreadDetail] = useState<BotThreadSummaryDto | null>(null);
+  const [threadMessages, setThreadMessages] = useState<BotMessageViewDto[]>([]);
+  const [delegations, setDelegations] = useState<
+    Array<{
+      id: string;
+      fromBotId: string;
+      toBotId: string;
+      title: string;
+      status: string;
+      receiptSummary: string | null;
+      updatedAt: string;
+    }>
+  >([]);
   const [feedback, setFeedback] = useState<string | null>(null);
   const spaceReqSeqRef = useRef(0);
+  const threadReqSeqRef = useRef(0);
 
   // Interactive form inputs
   const [newSpaceName, setNewSpaceName] = useState("");
@@ -167,8 +225,27 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const [agentProvider, setAgentProvider] = useState("codex/gpt-6-luna");
   const [agentModeId, setAgentModeId] = useState("auto");
   const [agentThinkingId, setAgentThinkingId] = useState("medium");
+  const [draftDocKind, setDraftDocKind] = useState<DocKindOption>("architecture");
   const [draftDocContent, setDraftDocContent] = useState("");
   const [newTodoTitle, setNewTodoTitle] = useState("");
+
+  const refreshThread = useCallback(
+    (spaceId: string | null, threadId: string | null) => {
+      if (!spaceId || !threadId) return Promise.resolve();
+      const seq = ++threadReqSeqRef.current;
+      return fetchThreadDetail({ spaceId, threadId })
+        .then((res) => {
+          if (seq !== threadReqSeqRef.current) return;
+          setActiveThreadDetail(res.thread);
+          setThreadMessages(res.messages);
+        })
+        .catch((error: unknown) => {
+          if (seq !== threadReqSeqRef.current) return;
+          setFeedback(error instanceof Error ? error.message : String(error));
+        });
+    },
+    [fetchThreadDetail],
+  );
 
   const refreshSpace = useCallback(
     (spaceId: string | null) => {
@@ -178,19 +255,28 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         fetchBots({ spaceId, includeHidden: false }),
         fetchOverview({ spaceId }),
         fetchRealRuns({ spaceId }),
+        fetchThreads({ spaceId }),
+        fetchDelegations({ spaceId }),
       ])
-        .then(([botRes, overviewRes, runsRes]) => {
+        .then(([botRes, overviewRes, runsRes, threadsRes, delRes]) => {
           if (reqSeq !== spaceReqSeqRef.current) return;
           setBots(botRes.bots);
           setOverview(overviewRes);
           setRealRuns(runsRes.runs);
+          setThreads(threadsRes.threads);
+          setDelegations(delRes.delegations);
+          setSelectedThreadId((prev) =>
+            prev && threadsRes.threads.some((t) => t.threadId === prev)
+              ? prev
+              : (threadsRes.threads[0]?.threadId ?? null),
+          );
         })
         .catch((error: unknown) => {
           if (reqSeq !== spaceReqSeqRef.current) return;
           setFeedback(error instanceof Error ? error.message : String(error));
         });
     },
-    [fetchBots, fetchOverview, fetchRealRuns],
+    [fetchBots, fetchDelegations, fetchOverview, fetchRealRuns, fetchThreads],
   );
 
   const refreshGlobal = useCallback(
@@ -218,20 +304,64 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     void refreshSpace(selectedSpaceId);
   }, [refreshSpace, selectedSpaceId]);
 
+  useEffect(() => {
+    if (!selectedSpaceId || !selectedThreadId) return;
+    void refreshThread(selectedSpaceId, selectedThreadId);
+  }, [refreshThread, selectedSpaceId, selectedThreadId]);
+
   const activeSpace = spaces.find((s) => s.id === selectedSpaceId) ?? null;
   const visibleBots = activeSpace ? bots : [];
   const visibleOverview = activeSpace ? overview : null;
   const visibleRealRuns = activeSpace ? realRuns : [];
-  const hasRunningRealRun = visibleRealRuns.some((r) => r.status === "running");
+  const visibleThreads = activeSpace ? threads : [];
+  const visibleDelegations = activeSpace ? delegations : [];
+  const visibleActiveThread =
+    activeSpace &&
+    activeThreadDetail?.threadId === selectedThreadId &&
+    activeThreadDetail?.spaceId === activeSpace.id
+      ? activeThreadDetail
+      : null;
+  const visibleThreadMessages = visibleActiveThread ? threadMessages : [];
+
+  // Plan & Design co-creation only binds threads of the current project so studio-doc proposals never get lost.
+  const planProjectId = visibleOverview?.projectId ?? null;
+  const planThreads = planProjectId
+    ? visibleThreads.filter((t) => t.projectId === planProjectId)
+    : [];
+  const planSelectedThreadId =
+    selectedThreadId && planThreads.some((t) => t.threadId === selectedThreadId)
+      ? selectedThreadId
+      : null;
+  const planActiveThread = planSelectedThreadId ? visibleActiveThread : null;
+  const planThreadMessages = planActiveThread ? visibleThreadMessages : [];
+
+  const handleSelectSpace = useCallback((spaceId: string) => {
+    // Reset thread-scoped state so the previous Space's conversation never flashes or gets re-fetched.
+    threadReqSeqRef.current += 1;
+    setSelectedThreadId(null);
+    setActiveThreadDetail(null);
+    setThreadMessages([]);
+    setSelectedSpaceId(spaceId);
+  }, []);
+
+  const hasActiveAsyncWork =
+    visibleRealRuns.some((r) => r.status === "running") ||
+    visibleThreads.some((t) => t.turnStatus === "running") ||
+    visibleDelegations.some((d) => d.status === "running");
   const currentSurface = SURFACES.find((item) => item.id === activeSurface) ?? SURFACES[0];
 
   useEffect(() => {
-    if (!selectedSpaceId || !hasRunningRealRun) return;
+    if (!selectedSpaceId || !hasActiveAsyncWork) return;
     const timer = setInterval(() => {
-      void Promise.all([refreshGlobal(selectedSpaceId), refreshSpace(selectedSpaceId)]);
-    }, 3000);
+      // Never pass a preferred Space here: an in-flight poll must not pull the user back to an old Space.
+      void Promise.all([
+        refreshGlobal(),
+        refreshSpace(selectedSpaceId),
+        selectedThreadId ? refreshThread(selectedSpaceId, selectedThreadId) : Promise.resolve(),
+      ]);
+    }, 2500);
     return () => clearInterval(timer);
-  }, [hasRunningRealRun, refreshGlobal, refreshSpace, selectedSpaceId]);
+  }, [hasActiveAsyncWork, refreshGlobal, refreshSpace, refreshThread, selectedSpaceId, selectedThreadId]);
 
   const handleCreateSpace = useCallback(() => {
     const trimmed = newSpaceName.trim();
@@ -326,10 +456,10 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       return;
     }
     void callSaveDraftDoc({
-      id: "doc-architecture",
+      id: `doc-${draftDocKind}`,
       spaceId: activeSpace.id,
       projectId: visibleOverview.projectId,
-      kind: "architecture",
+      kind: draftDocKind,
       content,
     })
       .then((saved) => {
@@ -340,7 +470,126 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       .catch((error: unknown) => {
         setFeedback(error instanceof Error ? error.message : String(error));
       });
-  }, [activeSpace, callSaveDraftDoc, draftDocContent, refreshSpace, visibleOverview]);
+  }, [activeSpace, callSaveDraftDoc, draftDocContent, draftDocKind, refreshSpace, visibleOverview]);
+
+  const handleCreateThread = useCallback(
+    (botId: string, title: string, projectId: string | null) => {
+      if (!activeSpace) return;
+      void callCreateThread({
+        spaceId: activeSpace.id,
+        botId,
+        projectId,
+        title,
+      })
+        .then((created) => {
+          setSelectedThreadId(created.threadId);
+          setFeedback(`Started thread "${created.title}" with ${created.botName}.`);
+          return Promise.all([
+            refreshSpace(activeSpace.id),
+            refreshThread(activeSpace.id, created.threadId),
+          ]);
+        })
+        .catch((error: unknown) => {
+          setFeedback(error instanceof Error ? error.message : String(error));
+        });
+    },
+    [activeSpace, callCreateThread, refreshSpace, refreshThread],
+  );
+
+  const handleSendChatMessage = useCallback(
+    (threadId: string, body: string) => {
+      if (!activeSpace) return;
+      void callSendChat({
+        spaceId: activeSpace.id,
+        threadId,
+        senderId: "studio-operator",
+        body,
+      })
+        .then(() => {
+          setFeedback("Sent message to Space Bot (running in background)...");
+          return Promise.all([
+            refreshSpace(activeSpace.id),
+            refreshThread(activeSpace.id, threadId),
+          ]);
+        })
+        .catch((error: unknown) => {
+          setFeedback(error instanceof Error ? error.message : String(error));
+        });
+    },
+    [activeSpace, callSendChat, refreshSpace, refreshThread],
+  );
+
+  const handleHandoffThread = useCallback(
+    (projectId: string, botId: string, newTitle: string, summary: string) => {
+      if (!activeSpace) return;
+      void callHandoffThread({
+        spaceId: activeSpace.id,
+        projectId,
+        botId,
+        newTitle,
+        readonlyContextSummary: summary,
+      })
+        .then((handed) => {
+          setSelectedThreadId(handed.threadId);
+          setFeedback(`Handed off project context to "${handed.title}".`);
+          return Promise.all([
+            refreshSpace(activeSpace.id),
+            refreshThread(activeSpace.id, handed.threadId),
+          ]);
+        })
+        .catch((error: unknown) => {
+          setFeedback(error instanceof Error ? error.message : String(error));
+        });
+    },
+    [activeSpace, callHandoffThread, refreshSpace, refreshThread],
+  );
+
+  const handleDelegateTask = useCallback(
+    (fromBotId: string, toBotId: string, title: string, instructions: string) => {
+      if (!activeSpace) return;
+      void callDelegateTask({
+        spaceId: activeSpace.id,
+        fromBotId,
+        toBotId,
+        projectId: visibleOverview?.projectId ?? null,
+        parentThreadId: selectedThreadId,
+        title,
+        instructions,
+      })
+        .then((res) => {
+          setFeedback(`Dispatched intra-Space delegation ${res.delegationId} (${res.status}).`);
+          return refreshSpace(activeSpace.id);
+        })
+        .catch((error: unknown) => {
+          setFeedback(error instanceof Error ? error.message : String(error));
+        });
+    },
+    [activeSpace, callDelegateTask, refreshSpace, selectedThreadId, visibleOverview],
+  );
+
+  const handleReviewProposal = useCallback(
+    (proposalId: string, decision: "accept" | "reject") => {
+      if (!activeSpace || !visibleOverview?.projectId) return;
+      void callReviewProposal({
+        spaceId: activeSpace.id,
+        projectId: visibleOverview.projectId,
+        proposalId,
+        decision,
+      })
+        .then((res) => {
+          setFeedback(
+            res.status === "accepted"
+              ? `Accepted proposal into draft ${res.createdDocId} v${res.createdDocVersion}.`
+              : `Rejected proposal ${proposalId}.`,
+          );
+          return refreshSpace(activeSpace.id);
+        })
+        .catch((error: unknown) => {
+          setFeedback(error instanceof Error ? error.message : String(error));
+        });
+    },
+    [activeSpace, callReviewProposal, refreshSpace, visibleOverview],
+  );
 
   const handleFreezeRevision = useCallback(() => {
     if (!activeSpace || !visibleOverview?.projectId) return;
@@ -512,6 +761,20 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       });
   }, [activeSpace, callCreateTodo, newTodoTitle, refreshSpace]);
 
+  const chatPanelColors = useMemo(
+    () => ({
+      surface0: theme.colors.surface0,
+      surface1: theme.colors.surface1,
+      surface2: theme.colors.surface2,
+      border: theme.colors.border,
+      foreground: theme.colors.foreground,
+      foregroundMuted: theme.colors.foregroundMuted,
+      accent: theme.colors.accent,
+      accentForeground: theme.colors.accentForeground,
+    }),
+    [theme],
+  );
+
   const panelColors = useMemo(
     () => ({
       surface1: theme.colors.surface1,
@@ -673,7 +936,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             return (
               <Pressable
                 key={space.id}
-                onPress={() => setSelectedSpaceId(space.id)}
+                onPress={() => handleSelectSpace(space.id)}
                 style={[styles.tab, selected ? styles.tabActive : null]}
               >
                 <Text style={styles.tabLabel}>
@@ -755,6 +1018,39 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         </View>
       ) : null}
 
+      {activeSurface === "bot_chat" && activeSpace ? (
+        <View>
+          <BotChatPanel
+            title={`Self-Hosted Bot Chat · ${activeSpace.name}`}
+            bots={visibleBots}
+            threads={visibleThreads}
+            selectedThreadId={selectedThreadId}
+            messages={visibleThreadMessages}
+            activeThread={visibleActiveThread}
+            onSelectThread={(threadId) => setSelectedThreadId(threadId)}
+            onCreateThread={(botId, title) => handleCreateThread(botId, title, null)}
+            onSendMessage={handleSendChatMessage}
+            onHandoffThread={handleHandoffThread}
+            onDelegateTask={handleDelegateTask}
+            colors={chatPanelColors}
+            fontSize={theme.fontSize}
+          />
+          {visibleDelegations.length > 0 ? (
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>
+                Intra-Space Delegations ({visibleDelegations.length})
+              </Text>
+              {visibleDelegations.slice(0, 5).map((del) => (
+                <Text key={del.id} style={styles.cardBody}>
+                  • [{del.status}] {del.title} ({del.fromBotId} → {del.toBotId})
+                  {del.receiptSummary ? `: ${del.receiptSummary.slice(0, 120)}` : ""}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
       {activeSurface === "plan_design" ? (
         <View>
           <PlanDesignPanel
@@ -762,7 +1058,31 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             latestRevisionId={visibleOverview?.latestRevisionId ?? null}
             executionBaselineRevisionId={visibleOverview?.executionBaselineRevisionId ?? null}
             documents={visibleOverview?.documents ?? []}
+            draftProposals={visibleOverview?.draftProposals ?? []}
+            crossChecks={visibleOverview?.crossChecks ?? []}
             pendingDraftProposalCount={visibleOverview?.pendingDraftProposalCount ?? 0}
+            onReviewProposal={handleReviewProposal}
+            leftPaneChat={
+              activeSpace && planProjectId ? (
+                <BotChatPanel
+                  title="Co-Creation Discussion"
+                  bots={visibleBots}
+                  threads={planThreads}
+                  selectedThreadId={planSelectedThreadId}
+                  messages={planThreadMessages}
+                  activeThread={planActiveThread}
+                  onSelectThread={(threadId) => setSelectedThreadId(threadId)}
+                  onCreateThread={(botId, title) =>
+                    handleCreateThread(botId, title, planProjectId)
+                  }
+                  onSendMessage={handleSendChatMessage}
+                  onHandoffThread={handleHandoffThread}
+                  onDelegateTask={handleDelegateTask}
+                  colors={chatPanelColors}
+                  fontSize={theme.fontSize}
+                />
+              ) : undefined
+            }
             compact={layout.compact}
             colors={panelColors}
             fontSize={theme.fontSize}
@@ -787,17 +1107,28 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
                 </View>
               ) : (
                 <View>
+                  <View style={styles.tabRow}>
+                    {DOC_KINDS.map((kind) => (
+                      <Pressable
+                        key={kind}
+                        onPress={() => setDraftDocKind(kind)}
+                        style={[styles.tab, draftDocKind === kind ? styles.tabActive : null]}
+                      >
+                        <Text style={styles.tabLabel}>{kind}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
                   <TextInput
                     value={draftDocContent}
                     onChangeText={setDraftDocContent}
-                    placeholder="Draft Architecture / Spec notes..."
+                    placeholder={`Draft ${draftDocKind} notes...`}
                     placeholderTextColor={theme.colors.foregroundMuted}
                     multiline
                     style={styles.input}
                   />
                   <View style={styles.btnRow}>
                     <Pressable onPress={handleSaveDraftDoc} style={styles.primaryBtn}>
-                      <Text style={styles.primaryBtnText}>Save Draft Document</Text>
+                      <Text style={styles.primaryBtnText}>Save Draft ({draftDocKind})</Text>
                     </Pressable>
                     <Pressable onPress={handleFreezeRevision} style={styles.tab}>
                       <Text style={styles.tabLabel}>Freeze ProjectRevision</Text>

@@ -6,7 +6,7 @@ describe("SQLite migrations, space foreign keys, and single-writer authority", (
   it("supports transactional up -> down -> up rollback without leaving stale schema", () => {
     const studioDb = new StudioDatabase({ dbPath: ":memory:", hostId: "host-alpha" });
     try {
-      expect(studioDb.schemaVersion).toBe(6);
+      expect(studioDb.schemaVersion).toBe(7);
 
       const revertedToV1 = migrateDown(studioDb.db, 1);
       expect(revertedToV1).toBe(1);
@@ -25,7 +25,7 @@ describe("SQLite migrations, space foreign keys, and single-writer authority", (
       expect(remainingTables).toHaveLength(0);
 
       const reappliedVersion = migrateUp(studioDb.db);
-      expect(reappliedVersion).toBe(6);
+      expect(reappliedVersion).toBe(7);
     } finally {
       studioDb.close();
     }
