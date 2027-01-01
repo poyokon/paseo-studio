@@ -38,6 +38,9 @@ const CORE_TENANT_TABLES = [
   "verification_artifacts",
   "decision_briefs",
   "studio_jobs",
+  "observability_events",
+  "studio_schedules",
+  "workspace_worktrees",
 ];
 
 // Patterns constructed dynamically so this file stays clean under its own scanner.

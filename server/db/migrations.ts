@@ -442,6 +442,76 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 4,
+    name: "m4_observability_schedules_worktrees",
+    up(db) {
+      db.exec(`
+        CREATE TABLE observability_events (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          source TEXT NOT NULL CHECK (source IN ('telemetry', 'crash', 'log_summary', 'local_script')),
+          severity TEXT NOT NULL CHECK (severity IN ('critical', 'warning', 'info')),
+          fingerprint TEXT NOT NULL,
+          occurrence_count INTEGER NOT NULL DEFAULT 1,
+          linked_milestone_id TEXT,
+          linked_commit_sha TEXT,
+          readonly_diagnosis TEXT NOT NULL,
+          suggested_decision_brief_id TEXT,
+          status TEXT NOT NULL CHECK (status IN ('open', 'triaged', 'resolved', 'ignored')),
+          first_seen_at TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          UNIQUE (space_id, project_id, fingerprint),
+          FOREIGN KEY (space_id, project_id) REFERENCES projects(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE studio_schedules (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          source_kind TEXT NOT NULL CHECK (source_kind IN ('host_readonly', 'studio_script')),
+          name TEXT NOT NULL,
+          cron_expr TEXT NOT NULL,
+          timezone TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+          failure_threshold INTEGER NOT NULL DEFAULT 2 CHECK (failure_threshold >= 1),
+          consecutive_failures INTEGER NOT NULL DEFAULT 0,
+          alert_active INTEGER NOT NULL DEFAULT 0 CHECK (alert_active IN (0, 1)),
+          last_status TEXT NOT NULL DEFAULT 'never_run',
+          last_run_at TEXT,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE workspace_worktrees (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          repo_binding_id TEXT NOT NULL,
+          host_id TEXT NOT NULL,
+          branch_name TEXT NOT NULL,
+          path TEXT NOT NULL,
+          disk_bytes INTEGER NOT NULL DEFAULT 0,
+          dirty INTEGER NOT NULL DEFAULT 0 CHECK (dirty IN (0, 1)),
+          merged INTEGER NOT NULL DEFAULT 0 CHECK (merged IN (0, 1)),
+          active_preview INTEGER NOT NULL DEFAULT 0 CHECK (active_preview IN (0, 1)),
+          status TEXT NOT NULL CHECK (status IN ('active', 'cleaned')),
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id, project_id) REFERENCES projects(space_id, id) ON DELETE CASCADE
+        );
+      `);
+    },
+    down(db) {
+      db.exec(`
+        DROP TABLE IF EXISTS workspace_worktrees;
+        DROP TABLE IF EXISTS studio_schedules;
+        DROP TABLE IF EXISTS observability_events;
+      `);
+    },
+  },
 ];
 
 function ensureMigrationsTable(db: DatabaseSync): void {
