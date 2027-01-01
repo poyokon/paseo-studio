@@ -24,6 +24,12 @@ GitHub checks are optional. They require a GitHub origin and an authenticated Gi
 
 Open a proposal to load its full text. Accepting it creates a draft only if the content still matches the reviewed version. Paused spaces allow reading without acting on proposals.
 
+## Candidate checks and local previews
+
+Studio runs checks in the candidate worktree. Root Python projects use pytest when declared or configured, otherwise unittest discovery under `tests/`. A locked uv project uses `uv sync --locked --offline`. Studio runs npm tests in each detected package at the root and in `web/`. A root container without a test script may defer to the web package. Missing npm dependencies require a warm offline cache and a lockfile for automatic setup. A missing command, nonzero exit, unknown test summary or zero passing tests in a required suite blocks the decision brief. Lint and setup contribute no tests.
+
+For a web build, `npm run build` must produce `dist/index.html` and its referenced local scripts. Plain static previews require an actual index page and keep scripts disabled. Python previews require a single `src/app.py` or `src/<package>/app.py` exposing WSGI `application` or ASGI `app` with Uvicorn installed. Studio starts it on loopback and requires JSON with `status` equal to `ready` from `GET /health/ready`. The preview forwards read requests for that endpoint and `/api/` without browser credentials. Use isolated test data. Repository code runs locally, so only bind trusted projects.
+
 ## Project Structure
 
 - `index.server.ts` & `server/` — Paseo daemon subprocess runtime, SQLite migrations, authorization, idempotency, and orchestration services.

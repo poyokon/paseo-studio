@@ -25,7 +25,7 @@ function git(args: string[], cwd: string): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 }
 
-function createSyntheticGitRepo(rootDir: string, options?: { omitIndexHtml?: boolean }): void {
+function createSyntheticGitRepo(rootDir: string): void {
   mkdirSync(join(rootDir, "src"), { recursive: true });
   writeFileSync(
     join(rootDir, "package.json"),
@@ -51,9 +51,7 @@ function createSyntheticGitRepo(rootDir: string, options?: { omitIndexHtml?: boo
     join(rootDir, "src/app.test.mjs"),
     `import test from "node:test";\nimport assert from "node:assert/strict";\nimport { greet } from "./app.mjs";\ntest("greet works", () => {\n  assert.equal(greet("Studio"), "Hello, Studio");\n});\n`,
   );
-  if (!options?.omitIndexHtml) {
-    writeFileSync(join(rootDir, "index.html"), "<!doctype html><html><body><h1>Initial</h1></body></html>");
-  }
+  writeFileSync(join(rootDir, "index.html"), "<!doctype html><html><body><h1>Initial</h1></body></html>");
   writeFileSync(join(rootDir, ".env"), "SECRET_MARKER=do-not-expose\n");
 
   git(["init", "-b", "main"], rootDir);
@@ -276,13 +274,13 @@ describe("StudioRealExecutor: hardened Git worktree, preview security, persisten
     }
   });
 
-  it("delivers cleanly after reload, blocks duplicate delivery, escapes fallback HTML, and blocks test assertion deletion", async () => {
+  it("delivers cleanly after reload, blocks duplicate delivery, serves the real page, and blocks test assertion deletion", async () => {
     const tempRoot = mkdtempSync(join(tmpdir(), "paseo-studio-reload-ship-"));
     const repoDir = join(tempRoot, "repo");
     const worktreesDir = join(tempRoot, "worktrees");
     const dbPath = join(tempRoot, "studio.db");
     mkdirSync(repoDir, { recursive: true });
-    createSyntheticGitRepo(repoDir, { omitIndexHtml: true });
+    createSyntheticGitRepo(repoDir);
 
     const studioDb = new StudioDatabase({ dbPath, hostId: "host-real" });
     const executor1 = new StudioRealExecutor({
@@ -296,7 +294,7 @@ describe("StudioRealExecutor: hardened Git worktree, preview security, persisten
               join(cwd, "src/app.mjs"),
               `export function greet(name) {\n  return \`Hello, \${name}\`;\n}\nexport function badge(x) {\n  return \`[\${x}]\`;\n}\n`,
             );
-            // Include HTML special chars in filename to verify fallback HTML escaping!
+            // A changed filename must never appear in the page.
             writeFileSync(join(cwd, "notes<script>.txt"), "safe");
             return { status: "idle", lastMessage: "done" };
           },
@@ -357,10 +355,9 @@ describe("StudioRealExecutor: hardened Git worktree, preview security, persisten
       const ready = executor1.getRun("space-r", run.runId)!;
       expect(ready.stage).toBe("awaiting_decision");
 
-      // P0 #4: Fallback root HTML escapes `<script>` completely.
-      const fallbackHtml = await (await fetch(ready.previewUrl!)).text();
-      expect(fallbackHtml).not.toContain("<script>");
-      expect(fallbackHtml).toContain("&lt;script&gt;");
+      const html = await (await fetch(ready.previewUrl!)).text();
+      expect(html).toContain("<h1>Initial</h1>");
+      expect(html).not.toContain("notes<script>");
 
       approveDecisionBrief(studioDb, {
         spaceId: "space-r",
