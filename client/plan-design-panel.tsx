@@ -18,27 +18,14 @@ export interface PlanDesignProposalSummary {
   status: string;
 }
 
-export interface PlanDesignCrossCheckSummary {
-  id: string;
-  reviewerAModel: string;
-  reviewerBModel: string;
-  dualModelVerified: boolean;
-  verdict: "ready_to_freeze" | "needs_revision";
-  findingCount: number;
-  createdAt: string;
-}
-
 export interface PlanDesignPanelProps {
   projectTitle: string;
   latestRevisionId: string | null;
   executionBaselineRevisionId: string | null;
   documents: readonly PlanDesignDocSummary[];
   draftProposals: readonly PlanDesignProposalSummary[];
-  crossChecks: readonly PlanDesignCrossCheckSummary[];
   pendingDraftProposalCount: number;
   onReviewProposal?: (proposalId: string, decision: "accept" | "reject") => void;
-  onRunCrossCheck?: () => void;
-  onExportDoc?: (docId: string, docVersion: number, kind: string) => void;
   leftPaneChat?: ReactNode;
   compact: boolean;
   colors: {
@@ -58,11 +45,8 @@ export function PlanDesignPanel({
   executionBaselineRevisionId,
   documents,
   draftProposals,
-  crossChecks,
   pendingDraftProposalCount,
   onReviewProposal,
-  onRunCrossCheck,
-  onExportDoc,
   leftPaneChat,
   compact,
   colors,
@@ -143,7 +127,7 @@ export function PlanDesignPanel({
         {leftPaneChat ?? (
           <Text style={styles.meta}>
             100% Human-in-the-loop room: co-create specifications with your Space Bot, review draft
-            proposals, run dual-model cross-check, and freeze ProjectRevision before delegating execution.
+            proposals, and freeze ProjectRevision before delegating execution.
           </Text>
         )}
       </View>
@@ -169,16 +153,6 @@ export function PlanDesignPanel({
         {activeDoc ? (
           <View style={styles.subCard}>
             <Text style={styles.meta}>{activeDoc.contentPreview}</Text>
-            {onExportDoc ? (
-              <View style={styles.pillRow}>
-                <Pressable
-                  onPress={() => onExportDoc(activeDoc.id, activeDoc.version, activeDoc.kind)}
-                  style={styles.pill}
-                >
-                  <Text style={styles.pillText}>Export Public Doc to Repo docs/</Text>
-                </Pressable>
-              </View>
-            ) : null}
           </View>
         ) : (
           <Text style={styles.meta}>No draft documents yet.</Text>
@@ -216,20 +190,6 @@ export function PlanDesignPanel({
           ))
         )}
 
-        <Text style={styles.heading}>Pre-Freeze Dual Cross-Check ({crossChecks.length})</Text>
-        {onRunCrossCheck ? (
-          <View style={styles.pillRow}>
-            <Pressable onPress={onRunCrossCheck} style={styles.pill}>
-              <Text style={styles.pillText}>Run Dual-Model Cross-Check</Text>
-            </Pressable>
-          </View>
-        ) : null}
-        {crossChecks.slice(0, 3).map((xc) => (
-          <Text key={xc.id} style={styles.meta}>
-            • {xc.verdict} ({xc.dualModelVerified ? "dual-model" : "single-model"}) ·{" "}
-            {xc.findingCount} finding(s) [{xc.reviewerAModel} + {xc.reviewerBModel}]
-          </Text>
-        ))}
       </View>
     </View>
   );

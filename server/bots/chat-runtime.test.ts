@@ -4,7 +4,6 @@ import { join } from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import { describe, expect, it } from "vitest";
 import { StudioDatabase } from "../db/client";
-import { listProjectCrossChecks } from "../projects/cross-check";
 import { listDraftProposals, reviewDraftProposal } from "../projects/docs-sync";
 import {
   createDraftDocumentVersion,
@@ -178,7 +177,7 @@ describe("StudioBotChatRuntime & Plan & Design Co-Creation Room", () => {
     }
   });
 
-  it("executes intra-Space delegation, runs dual-model pre-freeze cross-check, and isolates paused-Space startup recovery", async () => {
+  it("executes intra-Space delegation and isolates paused-Space startup recovery", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "paseo-studio-botdel-"));
     const studioDb = new StudioDatabase({ dbPath: ":memory:", hostId: "host-chat" });
 
@@ -247,19 +246,6 @@ describe("StudioBotChatRuntime & Plan & Design Co-Creation Room", () => {
       expect(delegations[0]?.receiptSummary).toContain("Verified architecture boundary");
       const threadState = runtime.readThreadState({ spaceId: "sp-1", threadId: thread.threadId });
       expect(threadState.messages.some((m) => m.senderKind === "system" && m.body.includes("Delegation Receipt"))).toBe(true);
-
-      // Dual-model pre-freeze cross-check persists verified result.
-      const xc = await runtime.runPreFreezeCrossCheck({} as PaseoApi, {
-        spaceId: "sp-1",
-        projectId: "proj-1",
-        authorityUserId: "operator",
-        targetOutcome: "Verify spec",
-        reviewerAProvider: "codex/gpt-6.3-astra",
-        reviewerBProvider: "antigravity/gemini-4-neon",
-      });
-      expect(xc.dualModelVerified).toBe(true);
-      expect(xc.verdict).toBe("ready_to_freeze");
-      expect(listProjectCrossChecks(studioDb, { spaceId: "sp-1", projectId: "proj-1" })).toHaveLength(1);
 
       // Startup recovery safely converges orphaned running turn even on a paused Space.
       studioDb.db

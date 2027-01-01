@@ -99,35 +99,6 @@ export function registerMilestonePreview(
   return { previewManifestHash };
 }
 
-export function isPreviewFresh(params: {
-  previewRefsByRepo: Record<string, PreviewEntry>;
-  expectedCommitShaByRepo: Record<string, string>;
-  maxAgeMinutes?: number;
-  nowIso?: string;
-}): { fresh: boolean; reason: string } {
-  const actualCommits: Record<string, string> = {};
-  for (const [repoId, entry] of Object.entries(params.previewRefsByRepo)) {
-    actualCommits[repoId] = entry.commitSha;
-  }
-  if (Object.keys(actualCommits).length === 0) {
-    return { fresh: false, reason: "PREVIEW_EMPTY" };
-  }
-  const actualHash = computeCandidateManifestHash(actualCommits);
-  const expectedHash = computeCandidateManifestHash(params.expectedCommitShaByRepo);
-  if (actualHash !== expectedHash) {
-    return { fresh: false, reason: "PREVIEW_COMMIT_STALE" };
-  }
-
-  const maxAgeMs = (params.maxAgeMinutes ?? 120) * 60_000;
-  const nowMs = Date.parse(params.nowIso ?? new Date().toISOString());
-  for (const entry of Object.values(params.previewRefsByRepo)) {
-    if (nowMs - Date.parse(entry.builtAt) > maxAgeMs) {
-      return { fresh: false, reason: "PREVIEW_EXPIRED" };
-    }
-  }
-  return { fresh: true, reason: "PREVIEW_FRESH" };
-}
-
 /**
  * Assembles a Four-Layer Decision Brief for a Milestone by reading host-trusted
  * `verification_artifacts` directly from SQLite (Agents cannot forge pass metrics).

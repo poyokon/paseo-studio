@@ -4,7 +4,6 @@ import { join } from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import { describe, expect, it } from "vitest";
 import { StudioDatabase } from "../db/client";
-import { listProjectCrossChecks } from "../projects/cross-check";
 import { createDraftDocumentVersion, createProject } from "../projects/service";
 import { createSpace } from "../spaces/service";
 import { type BotChatSessionHandle, StudioBotChatRuntime } from "./chat-runtime";
@@ -167,7 +166,7 @@ describe("PR #2 review regressions: fail-closed turns, stuck-running recovery, a
     }
   });
 
-  it("blocks handoff while a turn is running and rejects unparseable cross-check output without persisting a verdict", async () => {
+  it("blocks handoff while a turn is running", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "paseo-studio-fc-"));
     const studioDb = new StudioDatabase({ dbPath: ":memory:", hostId: "host-fc" });
     let release!: () => void;
@@ -206,18 +205,6 @@ describe("PR #2 review regressions: fail-closed turns, stuck-running recovery, a
       ).toThrow(/HANDOFF_BLOCKED_BY_RUNNING_TURN/);
       release();
       await runtime.waitForThreadIdle("sp-fc", thread.threadId);
-
-      await expect(
-        runtime.runPreFreezeCrossCheck({} as PaseoApi, {
-          spaceId: "sp-fc",
-          projectId: "proj-fc",
-          authorityUserId: "op",
-          targetOutcome: "t",
-          reviewerAProvider: "codex/gpt-6.3-astra",
-          reviewerBProvider: "antigravity/gemini-4-neon",
-        }),
-      ).rejects.toThrow(/CROSS_CHECK_REVIEWER_OUTPUT_UNPARSEABLE/);
-      expect(listProjectCrossChecks(studioDb, { spaceId: "sp-fc", projectId: "proj-fc" })).toHaveLength(0);
     } finally {
       runtime.close();
       studioDb.close();

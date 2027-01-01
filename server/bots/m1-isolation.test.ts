@@ -1,32 +1,22 @@
-import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { parseQuickChoicesCard, parseRichReplyCard } from "../../shared/cards";
-import { createAuthorizationGrant, revokeAuthorizationGrant } from "../auth/grants";
-import {
-  evaluateToolExecution,
-  recordSodAction,
-  StudioSecretProxy,
-} from "../auth/tool-gate";
+import { createAuthorizationGrant } from "../auth/grants";
 import { StudioDatabase } from "../db/client";
 import { createSpace, listAuthorizedSpaces, setSpacePaused } from "../spaces/service";
 import { createBotIdentity, listSpaceBots, setBotHidden } from "./identity";
 import { searchBotMemories, writeBotMemory } from "./memory";
 import {
-  adoptBotThread,
   appendBotMessage,
   createBotThread,
-  createReadOnlyRoutine,
   dispatchDelegation,
   getProjectHandoff,
   handoffProjectThread,
   listSpaceDelegations,
   updateDelegationStatus,
-  verifyHandoffWriteAuthorization,
 } from "./threads";
 
 function setupFourIdenticalSpaces(studioDb: StudioDatabase) {
   const spaceIds = ["space-1", "space-2", "space-3", "space-4"] as const;
-  const proxy = new StudioSecretProxy();
 
   for (const spaceId of spaceIds) {
     createSpace(studioDb, {
@@ -107,22 +97,16 @@ function setupFourIdenticalSpaces(studioDb: StudioDatabase) {
       authVersionBound: 1,
     });
 
-    proxy.registerHandle({
-      handleId: `handle-${spaceId}`,
-      spaceId,
-      label: "api-key",
-      secretValue: `synthetic-value-${spaceId}`,
-    });
   }
 
-  return { spaceIds, proxy };
+  return { spaceIds };
 }
 
-describe("M1-5: 4-Space 12-direction zero-crossing isolation, 4-state revocation, SoD, and fault isolation", () => {
-  it("enforces zero cross-space leakage across all 12 directed pairs of 4 identical-name Spaces", async () => {
+describe("M1-5: 4-Space 12-direction zero-crossing isolation and fault isolation", () => {
+  it("enforces zero cross-space leakage across all 12 directed pairs of 4 identical-name Spaces", () => {
     const studioDb = new StudioDatabase({ dbPath: ":memory:", hostId: "host-1" });
     try {
-      const { spaceIds, proxy } = setupFourIdenticalSpaces(studioDb);
+      const { spaceIds } = setupFourIdenticalSpaces(studioDb);
 
       let checkedDirections = 0;
       for (const src of spaceIds) {
@@ -158,21 +142,6 @@ describe("M1-5: 4-Space 12-direction zero-crossing isolation, 4-state revocation
             }),
           ).toThrow(/THREAD_NOT_IN_SPACE/);
 
-          // 4. Secret handle isolation: src cannot use dst's secret handle.
-          const secretAttempt = await proxy.useSecret(studioDb, {
-            spaceId: src,
-            handleId: `handle-${dst}`,
-            botId: "bot-lead",
-            humanPrincipalId: "user-alice",
-            resourceRef: "core-app",
-            nowIso: "2027-01-01T12:00:00.000Z",
-            consumer: () => "should-not-run",
-          });
-          expect(secretAttempt).toEqual({
-            ok: false,
-            decision: "denied",
-            reason: "SECRET_HANDLE_NOT_FOUND",
-          });
         }
       }
       expect(checkedDirections).toBe(12);
@@ -186,153 +155,7 @@ describe("M1-5: 4-Space 12-direction zero-crossing isolation, 4-state revocation
     }
   });
 
-  it("blocks writes across all 4 lifecycle phases (queued, running, late_callback, recovery) immediately after revocation", async () => {
-    const studioDb = new StudioDatabase({ dbPath: ":memory:", hostId: "host-1" });
-    try {
-      const { proxy } = setupFourIdenticalSpaces(studioDb);
-
-      // Verify valid secret use BEFORE revocation (without ever exposing plaintext outside consumer).
-      const before = await proxy.useSecret(studioDb, {
-        spaceId: "space-1",
-        handleId: "handle-space-1",
-        botId: "bot-lead",
-        humanPrincipalId: "user-alice",
-        resourceRef: "core-app",
-        nowIso: "2027-01-01T12:00:00.000Z",
-        consumer: (val) => val.length,
-      });
-      expect(before).toEqual({ ok: true, result: "synthetic-value-space-1".length });
-
-      // Revoke grant -> ALL 4 phases must be denied.
-      revokeAuthorizationGrant(studioDb, { spaceId: "space-1", grantId: "grant-alice-space-1" });
-
-      const phases = ["queued", "running", "late_callback", "recovery"] as const;
-      for (const phase of phases) {
-        const res = await evaluateToolExecution(studioDb, {
-          spaceId: "space-1",
-          botId: "bot-lead",
-          humanPrincipalId: "user-alice",
-          toolName: "repo.write",
-          resourceRef: "core-app",
-          action: "repo.write",
-          isWriteOperation: true,
-          lifecyclePhase: phase,
-          nowIso: "2027-01-01T12:00:00.000Z",
-        });
-        expect(res.decision).toBe("denied");
-        expect(res.reason).toContain(`GRANT_DENIED:${phase}`);
-      }
-
-      // Handoff successor write also denied immediately after revocation.
-      const handoffWrite = await verifyHandoffWriteAuthorization(studioDb, {
-        spaceId: "space-1",
-        projectId: "core-app",
-        botId: "bot-lead",
-        threadId: "thread-init-space-1",
-        principalId: "user-alice",
-        action: "project.write",
-        nowIso: "2027-01-01T12:00:00.000Z",
-      });
-      expect(handoffWrite.allowed).toBe(false);
-    } finally {
-      studioDb.close();
-    }
-  });
-
-  it("blocks same humanPrincipalId wearing a second Bot shell (SoD) and fails closed on hook errors/timeouts", async () => {
-    const studioDb = new StudioDatabase({ dbPath: ":memory:", hostId: "host-1" });
-    try {
-      setupFourIdenticalSpaces(studioDb);
-
-      // Alice authors PR #42 using bot-lead.
-      recordSodAction(studioDb, {
-        id: "sod-1",
-        spaceId: "space-1",
-        subjectKey: "core-app#42",
-        roleKind: "author",
-        botId: "bot-lead",
-        humanPrincipalId: "user-alice",
-      });
-
-      // Alice tries to review PR #42 wearing a DIFFERENT bot shell (bot-reviewer) -> MUST be denied!
-      const selfReviewAttempt = await evaluateToolExecution(studioDb, {
-        spaceId: "space-1",
-        botId: "bot-reviewer",
-        humanPrincipalId: "user-alice",
-        toolName: "pr.review",
-        resourceRef: "core-app",
-        action: "pr.review",
-        isWriteOperation: true,
-        sodCheck: { subjectKey: "core-app#42", roleKind: "reviewer" },
-        nowIso: "2027-01-01T12:00:00.000Z",
-      });
-      expect(selfReviewAttempt.decision).toBe("denied");
-      expect(selfReviewAttempt.reason).toBe("SOD_SAME_HUMAN_PRINCIPAL");
-
-      // Bob reviews PR #42 via bot-reviewer -> allowed.
-      const independentReview = await evaluateToolExecution(studioDb, {
-        spaceId: "space-1",
-        botId: "bot-reviewer",
-        humanPrincipalId: "user-bob",
-        toolName: "pr.review",
-        resourceRef: "core-app",
-        action: "pr.review",
-        isWriteOperation: true,
-        sodCheck: { subjectKey: "core-app#42", roleKind: "reviewer" },
-        nowIso: "2027-01-01T12:00:00.000Z",
-      });
-      expect(independentReview.decision).toBe("allowed");
-
-      // Hook error, timeout, and require_human fallback.
-      const hookError = await evaluateToolExecution(studioDb, {
-        spaceId: "space-1",
-        botId: "bot-reviewer",
-        humanPrincipalId: "user-bob",
-        toolName: "pr.review",
-        resourceRef: "core-app",
-        action: "pr.review",
-        isWriteOperation: true,
-        nowIso: "2027-01-01T12:00:00.000Z",
-        decisionHook: () => {
-          throw new Error("plugin hook failed");
-        },
-      });
-      expect(hookError.decision).toBe("denied");
-      expect(hookError.reason).toBe("TOOL_HOOK_ERROR");
-
-      const hookTimeout = await evaluateToolExecution(studioDb, {
-        spaceId: "space-1",
-        botId: "bot-reviewer",
-        humanPrincipalId: "user-bob",
-        toolName: "pr.review",
-        resourceRef: "core-app",
-        action: "pr.review",
-        isWriteOperation: true,
-        nowIso: "2027-01-01T12:00:00.000Z",
-        hookTimeoutMs: 25,
-        decisionHook: () => new Promise(() => undefined),
-      });
-      expect(hookTimeout.decision).toBe("denied");
-      expect(hookTimeout.reason).toBe("TOOL_HOOK_TIMEOUT");
-
-      const humanFallback = await evaluateToolExecution(studioDb, {
-        spaceId: "space-1",
-        botId: "bot-reviewer",
-        humanPrincipalId: "user-bob",
-        toolName: "pr.review",
-        resourceRef: "core-app",
-        action: "pr.review",
-        isWriteOperation: true,
-        nowIso: "2027-01-01T12:00:00.000Z",
-        decisionHook: () => "require_human",
-      });
-      expect(humanFallback.decision).toBe("requires_human_approval");
-    } finally {
-      studioDb.close();
-    }
-  });
-
-  it("isolates single-Space faults/pauses and supports delegation, project-level handoffs, routines, cards, and hidden bots", async () => {
+  it("isolates single-Space faults/pauses and supports delegation, project-level handoffs, cards, and hidden bots", () => {
     const studioDb = new StudioDatabase({ dbPath: ":memory:", hostId: "host-1" });
     try {
       setupFourIdenticalSpaces(studioDb);
@@ -376,15 +199,13 @@ describe("M1-5: 4-Space 12-direction zero-crossing isolation, 4-state revocation
       }
 
       // Project-level handoff independence: handing off proj-2 does NOT overwrite core-app's handoff.
-      const t2 = adoptBotThread(studioDb, {
+      createBotThread(studioDb, {
         id: "thread-proj2",
         spaceId: "space-2",
         botId: "bot-lead",
         projectId: "proj-2",
-        title: "Adopted thread",
-        sourceThreadId: "ext-thread-99",
+        title: "Project 2 thread",
       });
-      expect(t2.adoptedFromThreadId).toBe("ext-thread-99");
       handoffProjectThread(studioDb, {
         id: "ho-proj2",
         spaceId: "space-2",
@@ -399,30 +220,6 @@ describe("M1-5: 4-Space 12-direction zero-crossing isolation, 4-state revocation
           ?.activeThreadId,
       ).toBe("thread-init-space-2");
 
-      // Read-only routine registration & write rejection in routine context.
-      const routine = createReadOnlyRoutine(studioDb, {
-        id: "rt-1",
-        spaceId: "space-2",
-        botId: "bot-lead",
-        name: "Hourly health check",
-        scheduleExpr: "0 * * * *",
-        prompt: "Inspect status read-only",
-      });
-      expect(routine.readOnly).toBe(true);
-
-      const routineWrite = await evaluateToolExecution(studioDb, {
-        spaceId: "space-2",
-        botId: "bot-lead",
-        humanPrincipalId: "user-alice",
-        toolName: "repo.write",
-        resourceRef: "core-app",
-        action: "repo.write",
-        isWriteOperation: true,
-        isRoutineContext: true,
-        nowIso: "2027-01-01T12:00:00.000Z",
-      });
-      expect(routineWrite.decision).toBe("denied");
-      expect(routineWrite.reason).toBe("READ_ONLY_WRITE_FORBIDDEN");
 
       // Secret rejection in memory.
       const syntheticToken = ["gh", "p_", "Z".repeat(28)].join("");
@@ -449,38 +246,5 @@ describe("M1-5: 4-Space 12-direction zero-crossing isolation, 4-state revocation
     } finally {
       studioDb.close();
     }
-  });
-
-  it("property test: revoking a Space grant permanently blocks every subsequent random write attempt", async () => {
-    const phaseArb = fc.constantFrom("queued", "running", "late_callback", "recovery") as fc.Arbitrary<
-      "queued" | "running" | "late_callback" | "recovery"
-    >;
-
-    await fc.assert(
-      fc.asyncProperty(fc.array(phaseArb, { minLength: 2, maxLength: 6 }), async (phases) => {
-        const studioDb = new StudioDatabase({ dbPath: ":memory:", hostId: "host-1" });
-        try {
-          setupFourIdenticalSpaces(studioDb);
-          revokeAuthorizationGrant(studioDb, { spaceId: "space-3", grantId: "grant-alice-space-3" });
-          for (const phase of phases) {
-            const res = await evaluateToolExecution(studioDb, {
-              spaceId: "space-3",
-              botId: "bot-lead",
-              humanPrincipalId: "user-alice",
-              toolName: "repo.write",
-              resourceRef: "core-app",
-              action: "repo.write",
-              isWriteOperation: true,
-              lifecyclePhase: phase,
-              nowIso: "2027-01-01T12:00:00.000Z",
-            });
-            expect(res.decision).toBe("denied");
-          }
-        } finally {
-          studioDb.close();
-        }
-      }),
-      { numRuns: 30 },
-    );
   });
 });

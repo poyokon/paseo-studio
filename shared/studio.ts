@@ -220,17 +220,6 @@ export const readSpaceOverviewRpc = defineRpc({
         status: z.string(),
       }),
     ),
-    crossChecks: z.array(
-      z.object({
-        id: z.string(),
-        reviewerAModel: z.string(),
-        reviewerBModel: z.string(),
-        dualModelVerified: z.boolean(),
-        verdict: z.enum(["ready_to_freeze", "needs_revision"]),
-        findingCount: z.number().int().nonnegative(),
-        createdAt: z.string(),
-      }),
-    ),
     repoBindings: z.array(
       z.object({
         id: z.string(),
