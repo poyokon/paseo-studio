@@ -13,6 +13,7 @@ import {
   bindProjectRepoRpc,
   type BotMessageViewDto,
   type ThreadTask,
+  type SessionUsage,
   type BotSummary,
   type BotThreadSummaryDto,
   createBotThreadRpc,
@@ -191,6 +192,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const [threads, setThreads] = useState<BotThreadSummaryDto[]>([]);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [activeThreadDetail, setActiveThreadDetail] = useState<BotThreadSummaryDto | null>(null);
+  const [usage, setUsage] = useState<SessionUsage>();
   const [threadTasks, setThreadTasks] = useState<ThreadTask[]>([]);
   const [threadMessages, setThreadMessages] = useState<BotMessageViewDto[]>([]);
   const [delegations, setDelegations] = useState<
@@ -239,6 +241,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
           setActiveThreadDetail(res.thread);
           setThreadMessages(res.messages);
           setThreadTasks(res.tasks);
+          setUsage(res.usage);
         })
         .catch((error: unknown) => {
           if (seq !== threadReqSeqRef.current) return;
@@ -361,6 +364,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     setActiveThreadDetail(null);
     setThreadMessages([]);
     setThreadTasks([]);
+    setUsage(undefined);
     setSelectedSpaceId(spaceId);
   }, [selectedSpaceId]);
 
@@ -1158,6 +1162,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
           <BotChatPanel
             key={JSON.stringify([activeSpace.id, selectedThreadId])}
             tasks={visibleActiveThread ? threadTasks : []}
+            usage={visibleActiveThread ? usage : undefined}
             provider={agentProvider.trim() || "codex/gpt-6-luna"}
             milestones={visibleOverview?.executionBaselineRevisionId && visibleActiveThread?.projectId === visibleOverview.projectId
               ? visibleOverview.milestones.filter((m) => m.status === "planned") : []}

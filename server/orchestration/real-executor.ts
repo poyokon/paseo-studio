@@ -1,3 +1,4 @@
+import { observeHandle, waitWithHistory } from "../bots/session-history";
 import { assertTaskOrigin, linkTask } from "../bots/thread-tasks";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
@@ -71,6 +72,8 @@ export interface DispatchRealMilestoneInput {
 
 export interface RealAgentSession {
   agentId: string;
+  lastUsage?: ReturnType<typeof observeHandle>["lastUsage"];
+  readActivity?: ReturnType<typeof observeHandle>["readActivity"];
   waitForFinish: (timeoutMs?: number) => Promise<{
     status: string;
     lastMessage?: string | null;
@@ -275,6 +278,7 @@ async function defaultSpawnAgent(params: {
 
   return {
     agentId: handle.id,
+    ...observeHandle(handle),
     waitForFinish: async (timeoutMs?: number) => {
       const result = await handle.waitForFinish(timeoutMs ?? 240_000);
       return {
@@ -1043,6 +1047,7 @@ export class StudioRealExecutor {
       this.persistRun(snapshot);
 
       const bgPromise = this.completeInBackground({
+        parentThreadId: input.parentThreadId,
         snapshot,
         session,
         repoBindingId: primaryRepo.id,
@@ -1092,6 +1097,7 @@ export class StudioRealExecutor {
   }
 
   private async completeInBackground(params: {
+    parentThreadId?: string;
     snapshot: RealRunSnapshot;
     session: RealAgentSession;
     repoBindingId: string;
@@ -1109,7 +1115,9 @@ export class StudioRealExecutor {
     };
 
     try {
-      const waitRes = await params.session.waitForFinish(params.agentTimeoutMs ?? 240_000);
+      const waitRes = await waitWithHistory(this.studioDb, params.session, params.agentTimeoutMs ?? 240_000,
+        params.parentThreadId ? {spaceId: snapshot.spaceId, threadId: params.parentThreadId,
+          key: snapshot.runId, worker: true, closed: () => this.closed} : undefined);
       if (this.closed) return;
 
       this.assertRunStillActiveAndAligned(

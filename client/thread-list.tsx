@@ -58,6 +58,7 @@ export function ThreadList({
   compact,
   onSelect,
   children,
+  summary,
   onShowChat,
   paused,
 }: {
@@ -67,6 +68,7 @@ export function ThreadList({
   selectedId: string | null;
   compact: boolean;
   onSelect: (id: string) => void;
+  summary?: ReactNode;
   children?: (close: () => void) => ReactNode;
   onShowChat?: () => void;
   paused?: boolean;
@@ -97,6 +99,7 @@ export function ThreadList({
           />
         ) : null}
       </PaneHeading>
+      {!compact || expanded ? summary : null}
       {!compact || expanded ? (
         <ScrollView
           nestedScrollEnabled

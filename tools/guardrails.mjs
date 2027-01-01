@@ -25,6 +25,7 @@ const CORE_TENANT_TABLES = [
   "project_handoffs",
   "bot_delegations",
   "thread_tasks",
+  "thread_sessions",
   "bot_routines",
   "sod_action_ledger",
   "tool_approval_audit",

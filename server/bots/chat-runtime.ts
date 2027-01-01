@@ -1,3 +1,4 @@
+import { observeHandle, waitWithHistory } from "./session-history";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -50,6 +51,8 @@ export interface BotMessageView {
 
 export interface BotChatSessionHandle {
   agentId: string;
+  lastUsage?: ReturnType<typeof observeHandle>["lastUsage"];
+  readActivity?: ReturnType<typeof observeHandle>["readActivity"];
   waitForFinish: (timeoutMs?: number) => Promise<{
     status: string;
     lastMessage?: string | null;
@@ -112,6 +115,7 @@ async function defaultSpawnChatAgent(params: {
 
   return {
     agentId: handle.id,
+    ...observeHandle(handle),
     waitForFinish: async (timeoutMs?: number) => {
       const res = await handle.waitForFinish(timeoutMs ?? 180_000);
       return {
@@ -721,6 +725,7 @@ export class StudioBotChatRuntime {
 
     const activeSession = session;
     const bgTask = this.completeTurnInBackground({
+      userMessageId,
       spaceId: input.spaceId,
       threadId: input.threadId,
       botId: bot.id,
@@ -851,6 +856,7 @@ export class StudioBotChatRuntime {
   }
 
   private async completeTurnInBackground(params: {
+    userMessageId: string;
     spaceId: string;
     threadId: string;
     botId: string;
@@ -859,7 +865,10 @@ export class StudioBotChatRuntime {
     timeoutMs: number;
   }): Promise<void> {
     try {
-      const waitRes = await params.session.waitForFinish(params.timeoutMs);
+      const waitRes = await waitWithHistory(this.studioDb, params.session, params.timeoutMs, {
+        spaceId: params.spaceId, threadId: params.threadId, key: params.userMessageId,
+        worker: false, closed: () => this.closed,
+      });
       if (this.closed) return;
 
       // Re-verify Space operational status after async wait (fail-closed if paused mid-turn).
@@ -1049,7 +1058,9 @@ export class StudioBotChatRuntime {
     const taskKey = `del:${input.spaceId}:${dispatched.delegation.id}`;
     const bgTask = (async () => {
       try {
-        const res = await activeSession.waitForFinish(input.timeoutMs ?? 180_000);
+        const res = await waitWithHistory(this.studioDb, activeSession, input.timeoutMs ?? 180_000,
+          input.parentThreadId ? {spaceId: input.spaceId, threadId: input.parentThreadId,
+            key: dispatched.delegation.id, worker: true, closed: () => this.closed} : undefined);
         if (this.closed) return;
         assertSpaceOperational(this.studioDb, input.spaceId);
         if (!isTurnSuccessful(res)) {

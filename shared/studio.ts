@@ -511,6 +511,27 @@ export const threadTaskSchema = z.object({
 });
 export type ThreadTask = z.infer<typeof threadTaskSchema>;
 
+const tokenCounts = z.object({
+  input: z.number().nullable(),
+  cached: z.number().nullable(),
+  output: z.number().nullable(),
+});
+const sessionUsageSchema = tokenCounts.extend({ sessions:z.number(), reported:z.number() });
+export type SessionUsage = z.infer<typeof sessionUsageSchema>;
+const workerLogSchema = tokenCounts.extend({
+  instructions: z.string().nullable(),
+  entries: z.array(z.object({
+    kind:z.enum(["assistant","tool"]), text:z.string(), at:z.string(), status:z.string().optional(),
+  })),
+  truncated:z.boolean(),
+});
+export type WorkerLog = z.infer<typeof workerLogSchema>;
+export const readWorkerLogRpc = defineRpc({
+  name: "studio.chat.worker_log",
+  input: z.object({spaceId:safeIdentifierSchema,threadId:z.string().min(1),taskId:z.string().min(1)}),
+  output: workerLogSchema,
+});
+
 export const readBotThreadRpc = defineRpc({
   name: "studio.chat.read_thread",
   input: z.object({
@@ -521,6 +542,7 @@ export const readBotThreadRpc = defineRpc({
     thread: botThreadSummarySchema.nullable(),
     messages: z.array(botMessageViewSchema),
     tasks: z.array(threadTaskSchema),
+    usage: sessionUsageSchema,
   }),
 });
 

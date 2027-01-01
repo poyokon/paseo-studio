@@ -716,6 +716,25 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
       db.exec("DROP TRIGGER execution_step; DROP TRIGGER delegation_step; DROP TABLE thread_tasks;");
     },
   },
+  {
+    version: 10,
+    name: "conversation_usage_and_worker_history",
+    up(db) {
+      db.exec(`CREATE TABLE thread_sessions (
+        space_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        session_key TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        input_tokens INTEGER,
+        cached_tokens INTEGER,
+        output_tokens INTEGER,
+        activity_json TEXT,
+        PRIMARY KEY (space_id, thread_id, session_key),
+        FOREIGN KEY (space_id, thread_id) REFERENCES bot_threads(space_id, id) ON DELETE CASCADE
+      )`);
+    },
+    down(db) { db.exec("DROP TABLE thread_sessions"); },
+  },
 ];
 
 // SQLite cannot alter a CHECK constraint in place. Preserve ids, content,

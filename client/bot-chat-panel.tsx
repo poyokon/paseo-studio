@@ -1,4 +1,5 @@
 import { conversationItems, TaskCard, TaskInspector } from "./task-inspector";
+import { WorkerList, UsageRow, WorkerConversation } from "./worker-conversation";
 import { ChatComposer, type Repo, type Send } from "./chat-composer";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { ThreadList } from "./thread-list";
@@ -8,7 +9,13 @@ import { ui } from "./ui/tokens";
 import { useStudioCopy, type StudioCopy } from "./language";
 import { useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import type { BotMessageViewDto, BotSummary, BotThreadSummaryDto, ThreadTask } from "../shared/studio";
+import type {
+  BotMessageViewDto,
+  BotSummary,
+  BotThreadSummaryDto,
+  SessionUsage,
+  ThreadTask,
+} from "../shared/studio";
 
 export interface BotChatPanelProps {
   title: string;
@@ -17,6 +24,7 @@ export interface BotChatPanelProps {
   selectedThreadId: string | null;
   messages: readonly BotMessageViewDto[];
   tasks?: readonly ThreadTask[];
+  usage?: SessionUsage;
   milestones?: readonly { id: string; title: string }[];
   provider?: string;
   onRun?: (milestoneId: string, threadId: string) => Promise<boolean>;
@@ -78,6 +86,7 @@ export function BotChatPanel({
   selectedThreadId,
   messages,
   tasks = [],
+  usage,
   milestones = [],
   provider,
   onRun,
@@ -95,19 +104,22 @@ export function BotChatPanel({
   fontSize,
 }: BotChatPanelProps) {
   const copy = useStudioCopy();
+  const [workerId, setWorkerId] = useState<string>();
   const [open, setOpen] = useState<boolean>();
   const [selected, setSelected] = useState<string>();
   const [pending, setPending] = useState(false);
   const lock = useRef(false);
   const [confirmRun, setConfirmRun] = useState<string>();
   const scoped = tasks.filter((t) => t.threadId === activeThread?.threadId);
-  const chosen = scoped.find((t) => t.id === selected) ?? scoped.at(-1);
+  const worker = scoped.find((t) => t.id === workerId);
+  const chosen = worker ?? scoped.find((t) => t.id === selected) ?? scoped.at(-1);
   const items = conversationItems(messages, scoped);
   const lastKey = items.at(-1);
   const lastId = lastKey && ("task" in lastKey ? lastKey.task.id : lastKey.message.id);
   const lastShown = useRef<string | undefined>(undefined);
   function focusTask(id: string) {
     setSelected(id);
+    if (worker) setWorkerId(id);
     setOpen(true);
   }
   async function submit(action: () => Promise<boolean>) {
@@ -509,10 +521,30 @@ export function BotChatPanel({
       colors={colors}
       compact={stacked}
       threads={threads}
-      selectedId={selectedThreadId}
-      onSelect={onSelectThread}
+      selectedId={worker ? null : selectedThreadId}
+      onSelect={(id) => {
+        setWorkerId(undefined);
+        onSelectThread(id);
+      }}
       paused={paused}
-    />
+      summary={activeThread ? <UsageRow colors={colors} usage={usage} /> : null}
+    >
+      {activeThread
+        ? (close) => (
+            <WorkerList
+              tasks={scoped}
+              selectedId={worker?.id}
+              colors={colors}
+              onSelect={(id) => {
+                setWorkerId(id);
+                setSelected(id);
+                setOpen(undefined);
+                close();
+              }}
+            />
+          )
+        : undefined}
+    </ThreadList>
   );
   return (
     <Workspace
@@ -532,7 +564,17 @@ export function BotChatPanel({
         ) : null
       }
     >
-      {conversation}
+      <View style={{ display: worker ? "none" : "flex", flexGrow: 1 }}>{conversation}</View>
+      {worker && activeThread ? (
+        <WorkerConversation
+          key={worker.id}
+          task={worker}
+          spaceId={activeThread.spaceId}
+          colors={colors}
+          onBack={() => setWorkerId(undefined)}
+          onDetail={() => setOpen(true)}
+        />
+      ) : null}
     </Workspace>
   );
 }
