@@ -10,11 +10,11 @@ export function Workspace({
 }: {
   colors: Palette;
   compact: boolean;
-  navigation: ReactNode;
+  navigation: (stacked: boolean) => ReactNode;
   children: ReactNode;
 }) {
   const [width, setWidth] = useState(0);
-  const stack = compact || width < ui.split;
+  const stack = compact || (width > 0 && width < ui.split);
   const pane = {
     borderWidth: ui.stroke,
     borderColor: colors.border,
@@ -28,7 +28,7 @@ export function Workspace({
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
       style={{ flexDirection: stack ? "column" : "row", gap: ui.md }}
     >
-      <View style={[pane, stack ? null : { width: ui.rail }]}>{navigation}</View>
+      <View style={[pane, stack ? null : { width: ui.rail }]}>{navigation(stack)}</View>
       <View style={[pane, stack ? null : { flex: 1 }]}>{children}</View>
     </View>
   );

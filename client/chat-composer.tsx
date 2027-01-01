@@ -6,7 +6,7 @@ import { useStudioCopy } from "./language";
 import { Action } from "./ui/primitives";
 import { type Palette, ui } from "./ui/tokens";
 
-export type Repo = { id: string; repoSlug: string; defaultBranch: string };
+export type Repo = { id: string; repoSlug: string; defaultBranch: string; localPath: string };
 export type Send = (threadId: string, text: string, contextId?: string) => Promise<boolean>;
 
 export function ChatComposer({
@@ -24,10 +24,16 @@ export function ChatComposer({
   const preview = useRpc(previewPlanningContextRpc);
   const [body, setBody] = useState("");
   const [open, setOpen] = useState(false);
-  const [bindingId, setBindingId] = useState(repos?.[0]?.id ?? "");
+  const [selectedId, setSelectedId] = useState(repos?.[0]?.id);
+  const selectedRepo = repos?.find((item) => item.id === selectedId) ?? repos?.[0];
+  const bindingId = selectedRepo?.id;
+  // Rebinding the primary repository reuses its id. Never display or send the old snapshot.
+  const bindingKey =
+    selectedRepo && JSON.stringify([selectedRepo.id, selectedRepo.localPath, selectedRepo.defaultBranch]);
   const [files, setFiles] = useState("");
   const [ci, setCi] = useState(false);
-  const [context, setContext] = useState<{ id: string; text: string }>();
+  const [snapshot, setSnapshot] = useState<{ key: string; id: string; text: string }>();
+  const context = snapshot?.key === bindingKey ? snapshot : undefined;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
@@ -46,26 +52,25 @@ export function ChatComposer({
   const text = { fontSize: 14, color: colors.foreground };
   const muted = { fontSize: 12, color: colors.foregroundMuted };
   const reset = () => {
-    setContext(undefined);
+    setSnapshot(undefined);
     setError("");
   };
 
   async function load() {
-    if (lock.current || !thread.projectId || !bindingId) return;
+    if (lock.current || !thread.projectId || !bindingId || !bindingKey) return;
     lock.current = true;
     setBusy(true);
     reset();
     try {
-      setContext(
-        await preview({
-          spaceId: thread.spaceId,
-          projectId: thread.projectId,
-          threadId: thread.threadId,
-          bindingId,
-          files: paths,
-          includeCi: ci,
-        }),
-      );
+      const result = await preview({
+        spaceId: thread.spaceId,
+        projectId: thread.projectId,
+        threadId: thread.threadId,
+        bindingId,
+        files: paths,
+        includeCi: ci,
+      });
+      setSnapshot({ key: bindingKey, ...result });
     } catch (e) {
       setError(c.error(e));
     } finally {
@@ -97,9 +102,7 @@ export function ChatComposer({
     <View
       style={{
         borderRadius: ui.large,
-        borderWidth: ui.stroke,
-        borderColor: colors.border,
-        backgroundColor: colors.surface0,
+        backgroundColor: colors.surface2,
         padding: ui.sm,
         gap: ui.sm,
       }}
@@ -118,10 +121,11 @@ export function ChatComposer({
                 colors={colors}
                 disabled={busy}
                 label={repo.repoSlug + " · " + repo.defaultBranch}
+                icon={bindingId === repo.id ? "CircleCheck" : "GitBranch"}
                 selected={bindingId === repo.id}
                 onPress={() => {
                   reset();
-                  setBindingId(repo.id);
+                  setSelectedId(repo.id);
                 }}
               />
             ))}
@@ -151,11 +155,12 @@ export function ChatComposer({
                 reset();
                 setCi(!ci);
               }}
-              label={(ci ? "✓ " : "○ ") + (c.zh ? "同时查询 GitHub 检查结果" : "Include GitHub checks")}
+              icon={ci ? "SquareCheck" : "Square"}
+              label={c.zh ? "同时查询 GitHub 检查结果" : "Include GitHub checks"}
             />
             <Action
               colors={colors}
-              disabled={busy || paths.length > 5}
+              disabled={!bindingId || busy || paths.length > 5}
               onPress={() => void load()}
               label={busy ? (c.zh ? "处理中…" : "Working…") : c.zh ? "预览资料" : "Preview"}
             />
@@ -186,14 +191,15 @@ export function ChatComposer({
           running ? c.thinking : c.zh ? "发消息给 " + thread.botName + "…" : "Message " + thread.botName + "…"
         }
         placeholderTextColor={colors.foregroundMuted}
-        style={[text, { minHeight: 64, maxHeight: 168, padding: ui.sm, textAlignVertical: "top" }]}
+        style={[text, { minHeight: ui.target, maxHeight: 168, padding: ui.sm, textAlignVertical: "top" }]}
       />
       <View style={row}>
-        {repos?.length && thread.projectId ? (
+        {(open || !!repos?.length) && thread.projectId ? (
           <Action
             colors={colors}
             disabled={busy}
-            label={open ? (c.zh ? "移除资料" : "Remove context") : c.zh ? "＋ 仓库资料" : "+ Repository"}
+            icon={open ? "X" : "Paperclip"}
+            label={open ? (c.zh ? "移除资料" : "Remove context") : c.zh ? "仓库资料" : "Repository"}
             onPress={() => {
               reset();
               setOpen(!open);
@@ -205,6 +211,7 @@ export function ChatComposer({
         <Action
           colors={colors}
           primary
+          icon={running ? "Clock" : "ArrowUp"}
           disabled={disabled}
           onPress={() => void send()}
           label={running ? c.thinkingBtn : context ? (c.zh ? "附资料发送" : "Send with context") : c.send}

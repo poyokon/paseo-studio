@@ -9,7 +9,7 @@ export const ui = {
   large: 12,
   stroke: 1,
   target: 44,
-  header: 58,
+  header: 54,
   rail: 276,
   split: 740,
   reading: 760,

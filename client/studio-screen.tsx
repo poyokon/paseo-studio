@@ -4,7 +4,7 @@ import {
   type PluginSidebarItemProps,
   useRpc,
 } from "@getpaseo/plugin/client";
-import { SidebarRow } from "@getpaseo/plugin/client/ui";
+import { Icon, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useStudioCopy, type StudioCopy } from "./language";
 import { useReducer, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
@@ -102,6 +102,15 @@ interface SpaceOverviewState {
   openAlertCount: number;
   activeWorktreeCount: number;
 }
+
+const surfaceIcons: Record<StudioSurfaceId, string> = {
+  control_tower: "LayoutGrid",
+  bot_chat: "MessagesSquare",
+  plan_design: "NotebookPen",
+  execution: "Play",
+  decision_inbox: "Inbox",
+  governance: "Settings2",
+};
 
 const SURFACES: readonly StudioSurfaceId[] = [
   "control_tower",
@@ -844,16 +853,16 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         backgroundColor: theme.colors.surface0,
         padding: layout.compact ? ui.md : ui.lg,
       },
-      header: { marginBottom: ui.md, flexDirection: "row" as const, alignItems: "center" as const,
+      header: { marginBottom: ui.xs, flexDirection: "row" as const, alignItems: "center" as const,
         gap: ui.sm, minHeight: ui.target, flexWrap: "wrap" as const },
       switcher: { flexDirection: "row" as const, flexWrap: "wrap" as const,
-        alignSelf: "flex-start" as const, padding: ui.xs, backgroundColor: theme.colors.surface2,
+        alignSelf: layout.compact ? ("stretch" as const) : ("flex-start" as const), padding: ui.xs, backgroundColor: theme.colors.surface2,
         borderRadius: ui.large, gap: ui.xs, marginBottom: ui.lg, maxWidth: "100%" as const },
-      segment: { paddingHorizontal: ui.md, paddingVertical: ui.sm, minHeight: layout.compact ? ui.target : 36,
-        flexShrink: 1, justifyContent: "center" as const, borderRadius: ui.medium },
+      segment: { paddingHorizontal: ui.sm, paddingVertical: ui.xs, minHeight: ui.target,
+        flexShrink: 1, flexDirection: "row" as const, alignItems: "center" as const, gap: ui.xs, justifyContent: "center" as const, borderRadius: ui.medium },
       title: {
         color: theme.colors.foreground,
-        fontSize: 20,
+        fontSize: 16,
         fontWeight: "600" as const,
       },
       subtitle: {
@@ -949,15 +958,21 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   return (
     <ScrollView style={styles.root}>
       <View style={styles.header}>
-        <Text accessibilityRole="header" style={styles.title}>Paseo Studio</Text>
-        {activeSpace && !layout.compact ? <Text style={[styles.tabLabel, { flexShrink: 1 }]}>
-          /　{activeSpace.name}　·　{label(activeSpace.paused ? "paused" : activeSpace.defaultProfile)}
-        </Text> : null}
+        <Icon name="FolderOpen" size={18} color={theme.colors.foregroundMuted} />
+        <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { flexShrink: 1 }]}>
+          {visibleOverview?.projectTitle || activeSpace?.name || "Paseo Studio"}
+        </Text>
+        {activeSpace && !layout.compact ? (
+          <Text style={styles.cardBody}>
+            {activeSpace.paused ? copy.paused : visibleOverview?.latestRevisionId ?? copy.unfrozen}
+          </Text>
+        ) : null}
         <Pressable accessibilityRole="button" accessibilityState={{ expanded: showDetails }}
           onPress={() => setShowDetails(!showDetails)}
           style={[styles.segment, { marginLeft: "auto", maxWidth: "56%" }]}>
-          <Text numberOfLines={1} style={styles.tabLabel}>{showDetails ? (zh ? "收起" : "Close") :
-            (layout.compact && activeSpace ? activeSpace.name : zh ? "空间与主机" : "Spaces & host") + "  ▾"}</Text>
+          <Icon name="Layers" size={15} color={theme.colors.foregroundMuted} />
+          <Text numberOfLines={1} style={[styles.tabLabel, { flexShrink: 1 }]}>{activeSpace?.name ?? (zh ? "空间与主机" : "Spaces & host")}</Text>
+          <Icon name={showDetails ? "ChevronUp" : "ChevronDown"} size={14} color={theme.colors.foregroundMuted} />
         </Pressable>
       </View>
       {showDetails || !status ? <View style={{ marginBottom: ui.md }}>
@@ -993,9 +1008,10 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
                 }
                 setActiveSurface(surface);
               }}
-              style={[styles.segment, isActive ? { backgroundColor: theme.colors.surface1 } : null]}
+              style={[styles.segment, layout.compact ? { flexBasis: "31%", flexGrow: 1, paddingHorizontal: ui.xs } : null, isActive ? { backgroundColor: theme.colors.surface1 } : null]}
             >
-              <Text style={[styles.tabLabel, isActive ? { fontWeight: "600" } : { color: theme.colors.foregroundMuted }]}>
+              <Icon name={surfaceIcons[surface]} size={15} color={isActive ? theme.colors.foreground : theme.colors.foregroundMuted} />
+              <Text style={[styles.tabLabel, { flexShrink: 1, textAlign: "center" }, isActive ? { fontWeight: "600" } : { color: theme.colors.foregroundMuted }]}>
                 {copy[surface]}
                 {badge}
               </Text>
@@ -1174,11 +1190,10 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             spaceId={activeSpace?.id ?? ""}
             projectId={planProjectId ?? ""}
             paused={activeSpace?.paused ?? true}
+            bots={visibleBots}
             threads={planThreads}
             selectedThreadId={planSelectedThreadId}
             onSelectThread={setSelectedThreadId}
-            projectTitle={visibleOverview?.projectId ? visibleOverview.projectTitle : copy.newProject}
-            latestRevisionId={visibleOverview?.latestRevisionId ?? null}
             executionBaselineRevisionId={visibleOverview?.executionBaselineRevisionId ?? null}
             documents={visibleOverview?.documents ?? []}
             draftProposals={visibleOverview?.draftProposals ?? []}
@@ -1212,9 +1227,9 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             colors={chatPanelColors}
             controls={activeSpace && !activeSpace.paused ? (
             <View style={{ padding: ui.lg }}>
-              <Text style={styles.cardTitle}>{copy.planControls}</Text>
               {!visibleOverview?.projectId ? (
                 <View>
+                  <Text style={styles.cardTitle}>{copy.newProject}</Text>
                   <TextInput
                     value={newProjectTitle}
                     onChangeText={setNewProjectTitle}
