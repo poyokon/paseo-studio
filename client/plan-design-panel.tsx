@@ -1,3 +1,4 @@
+import { useStudioCopy } from "./language";
 import { type ReactNode, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
@@ -52,6 +53,7 @@ export function PlanDesignPanel({
   colors,
   fontSize,
 }: PlanDesignPanelProps) {
+  const copy = useStudioCopy();
   const [selectedDocId, setSelectedDocId] = useState<string | null>(documents[0]?.id ?? null);
   const activeDoc =
     documents.find((d) => d.id === selectedDocId) ?? documents[0] ?? null;
@@ -119,21 +121,20 @@ export function PlanDesignPanel({
   return (
     <View style={styles.container}>
       <View style={styles.pane}>
-        <Text style={styles.heading}>Co-Creation Room · {projectTitle}</Text>
+        <Text style={styles.heading}>{copy.room} · {projectTitle}</Text>
         <Text style={styles.meta}>
-          Latest Revision: {latestRevisionId ?? "unfrozen"} · Execution Baseline:{" "}
-          {executionBaselineRevisionId ?? "unfrozen"}
+          {copy.latestRevision}: {latestRevisionId ?? copy.unfrozen} · {copy.baseline}:{" "}
+          {executionBaselineRevisionId ?? copy.unfrozen}
         </Text>
         {leftPaneChat ?? (
           <Text style={styles.meta}>
-            100% Human-in-the-loop room: co-create specifications with your Space Bot, review draft
-            proposals, and freeze ProjectRevision before delegating execution.
+            {copy.roomHelp}
           </Text>
         )}
       </View>
 
       <View style={styles.pane}>
-        <Text style={styles.heading}>Project Documents ({documents.length})</Text>
+        <Text style={styles.heading}>{copy.documents} ({documents.length})</Text>
         <View style={styles.pillRow}>
           {documents.map((doc) => {
             const active = activeDoc?.id === doc.id;
@@ -144,7 +145,7 @@ export function PlanDesignPanel({
                 style={[styles.pill, active ? styles.pillActive : null]}
               >
                 <Text style={styles.pillText}>
-                  {doc.kind} v{doc.version} ({doc.status})
+                  {copy.label(doc.kind)} v{doc.version} ({copy.label(doc.status)})
                 </Text>
               </Pressable>
             );
@@ -155,19 +156,19 @@ export function PlanDesignPanel({
             <Text style={styles.meta}>{activeDoc.contentPreview}</Text>
           </View>
         ) : (
-          <Text style={styles.meta}>No draft documents yet.</Text>
+          <Text style={styles.meta}>{copy.noDocuments}</Text>
         )}
 
         <Text style={styles.heading}>
-          Pending Draft Proposals ({pendingDraftProposalCount})
+          {copy.proposals} ({pendingDraftProposalCount})
         </Text>
         {pendingProposals.length === 0 ? (
-          <Text style={styles.meta}>No pending repo drift or Bot co-creation proposals.</Text>
+          <Text style={styles.meta}>{copy.noProposals}</Text>
         ) : (
           pendingProposals.map((prop) => (
             <View key={prop.id} style={styles.subCard}>
               <Text style={styles.meta}>
-                [{prop.docKind}] from {prop.source} ({prop.sourceRef})
+                [{copy.label(prop.docKind)}] {copy.source}: {copy.label(prop.source)} ({prop.sourceRef})
               </Text>
               <Text style={styles.meta}>{prop.proposedContentPreview}</Text>
               {onReviewProposal ? (
@@ -176,13 +177,13 @@ export function PlanDesignPanel({
                     onPress={() => onReviewProposal(prop.id, "accept")}
                     style={[styles.pill, styles.pillActive]}
                   >
-                    <Text style={styles.pillText}>Accept into Draft</Text>
+                    <Text style={styles.pillText}>{copy.accept}</Text>
                   </Pressable>
                   <Pressable
                     onPress={() => onReviewProposal(prop.id, "reject")}
                     style={styles.pill}
                   >
-                    <Text style={styles.pillText}>Reject</Text>
+                    <Text style={styles.pillText}>{copy.reject}</Text>
                   </Pressable>
                 </View>
               ) : null}
