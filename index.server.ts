@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { StudioBotChatRuntime } from "./server/bots/chat-runtime";
 import { createBotIdentity, listSpaceBots } from "./server/bots/identity";
+import { readThreadTasks } from "./server/bots/thread-tasks";
 import { listSpaceDelegations } from "./server/bots/threads";
 import { approveDecisionBrief } from "./server/orchestration/idempotency";
 import { StudioRealExecutor } from "./server/orchestration/real-executor";
@@ -220,7 +221,10 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(createBotThreadRpc, (input) => botChat.createThread(input));
   server.handle(listBotThreadsRpc, (input) => ({ threads: botChat.listThreads(input) }));
-  server.handle(readBotThreadRpc, (input) => botChat.readThreadState(input));
+  server.handle(readBotThreadRpc, (input) => ({
+    ...botChat.readThreadState(input),
+    tasks: readThreadTasks(runtime.studioDb, input.spaceId, input.threadId),
+  }));
   server.handle(previewPlanningContextRpc, (input) => botChat.planning.preview(runtime.studioDb, input));
   server.handle(sendBotChatMessageRpc, (input) => botChat.sendMessage(server.paseo, input));
   server.handle(handoffBotThreadRpc, (input) => botChat.handoffThread(input));

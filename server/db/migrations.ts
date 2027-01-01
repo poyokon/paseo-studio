@@ -679,6 +679,43 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
     up(db) { updateProposalSources(db, true); },
     down(db) { updateProposalSources(db, false); },
   },
+  {
+    version: 9,
+    name: "thread_tasks",
+    up(db) {
+      db.exec(`
+        CREATE TABLE thread_tasks (
+          space_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          delegation_id TEXT,
+          run_id TEXT,
+          steps_json TEXT NOT NULL,
+          CHECK ((delegation_id IS NULL) <> (run_id IS NULL)),
+          UNIQUE (space_id, delegation_id),
+          UNIQUE (space_id, run_id),
+          FOREIGN KEY (space_id, thread_id) REFERENCES bot_threads(space_id, id) ON DELETE CASCADE,
+          FOREIGN KEY (space_id, delegation_id) REFERENCES bot_delegations(space_id, id) ON DELETE CASCADE,
+          FOREIGN KEY (space_id, run_id) REFERENCES real_execution_state(space_id, run_id) ON DELETE CASCADE
+        );
+        CREATE INDEX tasks_by_thread ON thread_tasks(space_id, thread_id);
+        CREATE TRIGGER delegation_step AFTER UPDATE OF status ON bot_delegations
+        WHEN OLD.status <> NEW.status BEGIN
+          UPDATE thread_tasks SET steps_json = json_insert(steps_json, '$[#]',
+            json_object('stage', NEW.status, 'at', NEW.updated_at))
+          WHERE space_id = NEW.space_id AND delegation_id = NEW.id;
+        END;
+        CREATE TRIGGER execution_step AFTER UPDATE OF stage ON real_execution_state
+        WHEN OLD.stage <> NEW.stage BEGIN
+          UPDATE thread_tasks SET steps_json = json_insert(steps_json, '$[#]',
+            json_object('stage', NEW.stage, 'at', NEW.updated_at))
+          WHERE space_id = NEW.space_id AND run_id = NEW.run_id;
+        END;
+      `);
+    },
+    down(db) {
+      db.exec("DROP TRIGGER execution_step; DROP TRIGGER delegation_step; DROP TABLE thread_tasks;");
+    },
+  },
 ];
 
 // SQLite cannot alter a CHECK constraint in place. Preserve ids, content,

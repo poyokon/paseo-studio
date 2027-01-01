@@ -12,6 +12,7 @@ import {
   approveBriefRpc,
   bindProjectRepoRpc,
   type BotMessageViewDto,
+  type ThreadTask,
   type BotSummary,
   type BotThreadSummaryDto,
   createBotThreadRpc,
@@ -190,6 +191,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const [threads, setThreads] = useState<BotThreadSummaryDto[]>([]);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [activeThreadDetail, setActiveThreadDetail] = useState<BotThreadSummaryDto | null>(null);
+  const [threadTasks, setThreadTasks] = useState<ThreadTask[]>([]);
   const [threadMessages, setThreadMessages] = useState<BotMessageViewDto[]>([]);
   const [delegations, setDelegations] = useState<
     Array<{
@@ -236,6 +238,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
           if (seq !== threadReqSeqRef.current) return;
           setActiveThreadDetail(res.thread);
           setThreadMessages(res.messages);
+          setThreadTasks(res.tasks);
         })
         .catch((error: unknown) => {
           if (seq !== threadReqSeqRef.current) return;
@@ -357,10 +360,12 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     setSelectedThreadId(null);
     setActiveThreadDetail(null);
     setThreadMessages([]);
+    setThreadTasks([]);
     setSelectedSpaceId(spaceId);
   }, [selectedSpaceId]);
 
   const hasActiveAsyncWork =
+    (visibleActiveThread && threadTasks.some((t) => ["running", "queued", "worktree", "coding", "verifying", "preview"].includes(t.stage))) ||
     visibleRealRuns.some((r) => r.status === "running") ||
     visibleThreads.some((t) => t.turnStatus === "running") ||
     visibleDelegations.some((d) => d.status === "running");
@@ -582,28 +587,33 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     [activeSpace, callHandoffThread, refreshSpace, refreshThread],
   );
 
-  const handleDelegateTask = useCallback(
-    (fromBotId: string, toBotId: string, title: string, instructions: string) => {
-      if (!activeSpace) return;
-      void callDelegateTask({
+  async function handleDelegateTask(fromBotId: string, toBotId: string, title: string, instructions: string) {
+    const origin = visibleActiveThread;
+    if (!activeSpace || !origin || origin.botId !== fromBotId || activeSpace.paused) return false;
+    try {
+      await callDelegateTask({
         spaceId: activeSpace.id,
         fromBotId,
         toBotId,
-        projectId: visibleOverview?.projectId ?? null,
-        parentThreadId: selectedThreadId,
+        projectId: origin.projectId,
+        parentThreadId: origin.threadId,
         title,
         instructions,
-      })
-        .then((res) => {
-          setFeedback((c) => `${c.delegations} · ${res.delegationId} (${c.label(res.status)})`);
-          return refreshSpace(activeSpace.id);
-        })
-        .catch((error: unknown) => {
-          setFeedback((lang) => lang.error(error));
-        });
-    },
-    [activeSpace, callDelegateTask, refreshSpace, selectedThreadId, visibleOverview],
-  );
+      });
+      return true;
+    } catch (error) {
+      if (currentSpace.current === origin.spaceId && currentThread.current === origin.threadId)
+        setFeedback((lang) => lang.error(error));
+      return false;
+    } finally {
+      await Promise.all([
+        refreshSpace(origin.spaceId),
+        currentThread.current === origin.threadId
+          ? refreshThread(origin.spaceId, origin.threadId)
+          : undefined,
+      ]);
+    }
+  }
 
   const handleReviewProposal = useCallback(
     async (proposalId: string, decision: "accept" | "reject", expectedContentHash: string) => {
@@ -709,12 +719,13 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       });
   }, [activeSpace, callBindRepo, refreshSpace, repoDefaultBranch, repoLocalPath, visibleOverview]);
 
-  const handleDispatchReal = useCallback(
-    (milestoneId: string) => {
-      if (!activeSpace || !visibleOverview?.projectId) return;
-      const normalizedMode = agentModeId.trim();
-      const normalizedThinking = agentThinkingId.trim();
-      void callDispatchReal({
+  async function handleDispatchReal(milestoneId: string, parentThreadId?: string) {
+    if (!activeSpace || activeSpace.paused || !visibleOverview?.projectId) return false;
+    const normalizedMode = agentModeId.trim();
+    const normalizedThinking = agentThinkingId.trim();
+    try {
+      const run = await callDispatchReal({
+        parentThreadId,
         spaceId: activeSpace.id,
         projectId: visibleOverview.projectId,
         milestoneId,
@@ -722,30 +733,27 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         provider: agentProvider.trim() || "codex/gpt-6-luna",
         ...(normalizedMode ? { modeId: normalizedMode } : {}),
         ...(normalizedThinking ? { thinkingOptionId: normalizedThinking } : {}),
-      })
-        .then((run) => {
-          setFeedback(
-            (c) => c.zh
-              ? `已派开发助手 ${run.agentId ?? c.pending} 到工作树分支 ${run.branchName}。`
-              : `Dispatched agent ${run.agentId ?? c.pending} in worktree branch ${run.branchName}.`,
-          );
-          return Promise.all([refreshGlobal(), refreshSpace(activeSpace.id)]);
-        })
-        .catch((error: unknown) => {
-          setFeedback((lang) => lang.error(error));
-        });
-    },
-    [
-      activeSpace,
-      agentModeId,
-      agentProvider,
-      agentThinkingId,
-      callDispatchReal,
-      refreshGlobal,
-      refreshSpace,
-      visibleOverview,
-    ],
-  );
+      });
+      if (!parentThreadId && activeSpace.id === currentSpace.current)
+        setFeedback((c) => (c.zh ? `已派发至分支 ${run.branchName}。` : `Dispatched to ${run.branchName}.`));
+      return true;
+    } catch (error) {
+      if (
+        activeSpace.id === currentSpace.current &&
+        (!parentThreadId || parentThreadId === currentThread.current)
+      )
+        setFeedback((lang) => lang.error(error));
+      return false;
+    } finally {
+      await Promise.all([
+        refreshGlobal(),
+        refreshSpace(activeSpace.id),
+        parentThreadId && currentThread.current === parentThreadId
+          ? refreshThread(activeSpace.id, parentThreadId)
+          : undefined,
+      ]);
+    }
+  }
 
   const handleShipMerge = useCallback(
     (runId: string) => {
@@ -764,13 +772,14 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
               return `${c.merged} ${sha} · ${cleanup}${res.cleanupWarning ? ` · ${c.warning}: ${c.error(res.cleanupWarning)}` : ""}`;
             },
           );
-          return Promise.all([refreshGlobal(), refreshSpace(activeSpace.id)]);
+          return Promise.all([refreshGlobal(), refreshSpace(activeSpace.id),
+            refreshThread(activeSpace.id, currentThread.current)]);
         })
         .catch((error: unknown) => {
           setFeedback((lang) => lang.error(error));
         });
     },
-    [activeSpace, callShipMerge, refreshGlobal, refreshSpace],
+    [activeSpace, callShipMerge, refreshGlobal, refreshSpace, refreshThread],
   );
 
   const handleDecide = useCallback(
@@ -1147,7 +1156,12 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       {activeSurface === "bot_chat" && activeSpace ? (
         <View>
           <BotChatPanel
-            key={activeSpace.id}
+            key={JSON.stringify([activeSpace.id, selectedThreadId])}
+            tasks={visibleActiveThread ? threadTasks : []}
+            provider={agentProvider.trim() || "codex/gpt-6-luna"}
+            milestones={visibleOverview?.executionBaselineRevisionId && visibleActiveThread?.projectId === visibleOverview.projectId
+              ? visibleOverview.milestones.filter((m) => m.status === "planned") : []}
+            onRun={handleDispatchReal}
             compact={layout.compact}
             paused={activeSpace.paused}
             title={`${copy.bot_chat} · ${activeSpace.name}`}
@@ -1164,19 +1178,6 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             colors={chatPanelColors}
             fontSize={theme.fontSize}
           />
-          {visibleDelegations.length > 0 ? (
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>
-                {copy.delegations} ({visibleDelegations.length})
-              </Text>
-              {visibleDelegations.slice(0, 5).map((del) => (
-                <Text key={del.id} style={styles.cardBody}>
-                  • [{label(del.status)}] {del.title} ({del.fromBotId} → {del.toBotId})
-                  {del.receiptSummary ? `: ${del.receiptSummary.slice(0, 120)}` : ""}
-                </Text>
-              ))}
-            </View>
-          ) : null}
         </View>
       ) : null}
 
@@ -1349,7 +1350,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
               </Text>
               <View style={styles.btnRow}>
                 <Pressable
-                  onPress={() => handleDispatchReal(ms.id)}
+                  onPress={() => void handleDispatchReal(ms.id)}
                   style={styles.primaryBtn}
                 >
                   <Text style={styles.primaryBtnText}>
@@ -1359,6 +1360,19 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
               </View>
             </View>
           ))}
+          {visibleDelegations.length > 0 ? (
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>
+                {copy.delegations} ({visibleDelegations.length})
+              </Text>
+              {visibleDelegations.slice(0, 5).map((del) => (
+                <Text key={del.id} style={styles.cardBody}>
+                  • [{label(del.status)}] {del.title} ({del.fromBotId} → {del.toBotId})
+                  {del.receiptSummary ? `: ${del.receiptSummary.slice(0, 120)}` : ""}
+                </Text>
+              ))}
+            </View>
+          ) : null}
           {visibleRealRuns.map((run) => (
             <View key={run.runId} style={styles.card}>
               <Text style={styles.cardTitle}>

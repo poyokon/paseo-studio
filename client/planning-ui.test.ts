@@ -4,9 +4,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BotChatPanel } from "./bot-chat-panel";
 import { ChatComposer, type Repo } from "./chat-composer";
 import { PlanDesignPanel } from "./plan-design-panel";
+import { TaskCard, TaskInspector, conversationItems } from "./task-inspector";
 import { ThreadList } from "./thread-list";
 import { Action } from "./ui/primitives";
-import type { BotThreadSummaryDto } from "../shared/studio";
+import type { BotThreadSummaryDto, ThreadTask } from "../shared/studio";
 
 const host = vi.hoisted(() => ({ locale: "zh", read: vi.fn(), preview: vi.fn() }));
 vi.mock("@getpaseo/plugin/client", () => ({
@@ -208,4 +209,89 @@ it("keeps conversation titles separate from group headings and collapses the com
   act(() => action("Import").onPress());
   expect(select).toHaveBeenCalledWith("import");
   expect(tree.root.findAllByType(Action).map((a) => a.props.label)).toEqual(["目录"]);
+});
+
+const task: ThreadTask = {
+  id: "d1",
+  threadId: thread.threadId,
+  kind: "delegation",
+  title: "Review notes",
+  owner: "QA",
+  stage: "completed",
+  startedAt: "2027-01-01T00:00:01Z",
+  updatedAt: "2027-01-01T00:00:02Z",
+  steps: [{ stage: "completed", at: "2027-01-01T00:00:02Z" }],
+  receipt: "Review complete",
+  error: null,
+  files: [],
+  checks: [],
+  branch: null,
+  commit: null,
+  previewUrl: null,
+};
+it("places cards by start time and retains unrelated or historical system notices", () => {
+  const notice = {
+    id: "legacy",
+    senderKind: "system" as const,
+    senderId: "qa",
+    threadId: thread.threadId,
+    body: "Existing receipt",
+    cardJson: null,
+    createdAt: "2027-01-01T00:00:00Z",
+  };
+  const feed = conversationItems(
+    [
+      notice,
+      { ...notice, id: "receipt_d1", createdAt: task.updatedAt },
+      { ...notice, id: "later", createdAt: task.updatedAt },
+    ],
+    [task],
+  );
+  expect(feed.map((item) => ("task" in item ? item.task.id : item.message.id))).toEqual([
+    "legacy",
+    "d1",
+    "later",
+  ]);
+});
+it("only opens current thread tasks and keeps progress visible when the selected task fails", async () => {
+  const renderPanel = (v: ThreadTask) =>
+    h(BotChatPanel, {
+      title: "Notes",
+      colors,
+      compact: true,
+      threads: [thread],
+      selectedThreadId: thread.threadId,
+      activeThread: thread,
+      bots: [
+        {
+          id: "lead",
+          name: "Lead",
+          kind: "orchestrator",
+          roleTemplateId: "orchestrator",
+          provider: "demo",
+          model: "demo",
+          thinkingOptionId: "high",
+          hidden: false,
+          spaceId: "space",
+        },
+      ],
+      messages: [],
+      tasks: [v, { ...task, id: "hidden", threadId: "sibling" }],
+      onSendMessage: vi.fn(),
+      onSelectThread: vi.fn(),
+      onCreateThread: vi.fn(),
+    });
+  await render(renderPanel(task));
+  expect(tree.root.findAllByType(TaskCard)).toHaveLength(1);
+  expect(tree.root.findAllByType(TaskInspector)).toHaveLength(0);
+  act(() => tree.root.findByType(TaskCard).props.onSelect());
+  expect(tree.root.findByType(TaskInspector).props.selected.id).toBe("d1");
+  expect(tree.root.findAllByProps({ children: "Review complete" })).toHaveLength(1);
+  await act(async () =>
+    tree.update(renderPanel({ ...task, receipt: null, error: "RUN_FAILED", stage: "failed" })),
+  );
+  expect(tree.root.findAllByProps({ children: "Review complete" })).toHaveLength(0);
+  expect(tree.root.findByType(TaskInspector).props.selected.stage).toBe("failed");
+  act(() => tree.root.findByType(TaskInspector).props.onClose());
+  expect(tree.root.findAllByType(TaskInspector)).toHaveLength(0);
 });

@@ -1,3 +1,4 @@
+import { conversationItems, TaskCard, TaskInspector } from "./task-inspector";
 import { ChatComposer, type Repo, type Send } from "./chat-composer";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { ThreadList } from "./thread-list";
@@ -7,7 +8,7 @@ import { ui } from "./ui/tokens";
 import { useStudioCopy, type StudioCopy } from "./language";
 import { useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import type { BotMessageViewDto, BotSummary, BotThreadSummaryDto } from "../shared/studio";
+import type { BotMessageViewDto, BotSummary, BotThreadSummaryDto, ThreadTask } from "../shared/studio";
 
 export interface BotChatPanelProps {
   title: string;
@@ -15,6 +16,10 @@ export interface BotChatPanelProps {
   threads: readonly BotThreadSummaryDto[];
   selectedThreadId: string | null;
   messages: readonly BotMessageViewDto[];
+  tasks?: readonly ThreadTask[];
+  milestones?: readonly { id: string; title: string }[];
+  provider?: string;
+  onRun?: (milestoneId: string, threadId: string) => Promise<boolean>;
   activeThread: BotThreadSummaryDto | null;
   onSelectThread: (threadId: string) => void;
   onCreateThread: (botId: string, title: string) => void;
@@ -24,7 +29,12 @@ export interface BotChatPanelProps {
   compact?: boolean;
   paused?: boolean;
   onHandoffThread?: (projectId: string, botId: string, newTitle: string, summary: string) => void;
-  onDelegateTask?: (fromBotId: string, toBotId: string, title: string, instructions: string) => void;
+  onDelegateTask?: (
+    fromBotId: string,
+    toBotId: string,
+    title: string,
+    instructions: string,
+  ) => Promise<boolean>;
   colors: {
     surface0: string;
     surface1: string;
@@ -67,6 +77,10 @@ export function BotChatPanel({
   threads,
   selectedThreadId,
   messages,
+  tasks = [],
+  milestones = [],
+  provider,
+  onRun,
   activeThread,
   onSelectThread,
   onCreateThread,
@@ -81,6 +95,38 @@ export function BotChatPanel({
   fontSize,
 }: BotChatPanelProps) {
   const copy = useStudioCopy();
+  const [open, setOpen] = useState<boolean>();
+  const [selected, setSelected] = useState<string>();
+  const [pending, setPending] = useState(false);
+  const lock = useRef(false);
+  const [confirmRun, setConfirmRun] = useState<string>();
+  const scoped = tasks.filter((t) => t.threadId === activeThread?.threadId);
+  const chosen = scoped.find((t) => t.id === selected) ?? scoped.at(-1);
+  const items = conversationItems(messages, scoped);
+  const lastKey = items.at(-1);
+  const lastId = lastKey && ("task" in lastKey ? lastKey.task.id : lastKey.message.id);
+  const lastShown = useRef<string | undefined>(undefined);
+  function focusTask(id: string) {
+    setSelected(id);
+    setOpen(true);
+  }
+  async function submit(action: () => Promise<boolean>) {
+    if (lock.current) return;
+    lock.current = true;
+    setPending(true);
+    try {
+      if (await action()) {
+        setManage(false);
+        setConfirmRun(undefined);
+        setSelected(undefined);
+        setOpen(undefined);
+        setDelegatePrompt("");
+      }
+    } finally {
+      lock.current = false;
+      setPending(false);
+    }
+  }
   const [selectedBotId, setSelectedBotId] = useState<string>(bots[0]?.id ?? "");
   const [newThreadTitle, setNewThreadTitle] = useState("");
   const [manage, setManage] = useState(false);
@@ -172,15 +218,36 @@ export function BotChatPanel({
         colors={colors}
         icon="MessageSquare"
         title={activeThread?.title ?? title}
-        detail={paused ? copy.paused : activeThread ? copy.label(activeThread.turnStatus) : undefined}
+        detail={
+          paused
+            ? copy.paused
+            : activeThread && activeThread.turnStatus !== "idle" && !compact
+              ? copy.label(activeThread.turnStatus)
+              : undefined
+        }
       >
-        {threads.length && !paused && bots.length ? (
+        {!embedded && activeThread ? (
+          <Action
+            dense
+            colors={colors}
+            icon="PanelRight"
+            label={(copy.zh ? "任务 " : "Tasks ") + scoped.length}
+            onPress={() => {
+              setSelected(undefined);
+              setOpen(true);
+            }}
+          />
+        ) : null}
+        {threads.length > 0 && !paused && bots.length ? (
           <Action
             colors={colors}
             icon={manage ? "ChevronUp" : "SlidersHorizontal"}
             selected={manage}
             dense={!compact}
-            onPress={() => setManage(!manage)}
+            onPress={() => {
+              setConfirmRun(undefined);
+              setManage(!manage);
+            }}
             label={manage ? (copy.zh ? "收起" : "Close") : copy.zh ? "管理" : "Manage"}
           />
         ) : null}
@@ -253,25 +320,77 @@ export function BotChatPanel({
                     {copy.error(activeThread.lastError)}
                   </Text>
                 ) : null}
+                {showManagement && activeThread.status === "active" && onRun && milestones.length > 0 ? (
+                  <View style={{ gap: ui.sm }}>
+                    <Text style={styles.meta}>
+                      {copy.zh ? "执行里程碑" : "Run milestone"} · {provider}
+                    </Text>
+                    {milestones.map((m) =>
+                      confirmRun === m.id ? (
+                        <View key={m.id} style={styles.row}>
+                          <Text style={styles.pillText}>{m.title}</Text>
+                          <Action
+                            colors={colors}
+                            disabled={pending}
+                            label={copy.zh ? "取消" : "Cancel"}
+                            onPress={() => setConfirmRun(undefined)}
+                          />
+                          <Action
+                            colors={colors}
+                            disabled={pending}
+                            label={copy.zh ? "确认派发" : "Confirm dispatch"}
+                            icon="Play"
+                            onPress={() => void submit(() => onRun(m.id, activeThread.threadId))}
+                          />
+                        </View>
+                      ) : (
+                        <Action
+                          key={m.id}
+                          disabled={pending}
+                          colors={colors}
+                          icon="Play"
+                          label={m.title}
+                          onPress={() => setConfirmRun(m.id)}
+                        />
+                      ),
+                    )}
+                  </View>
+                ) : null}
                 <ScrollView
                   nestedScrollEnabled
                   ref={transcript}
-                  style={{ maxHeight: compact ? 280 : 424, flexGrow: 1, marginBottom: ui.sm }}
+                  style={{ maxHeight: compact ? 300 : 464, flexGrow: 1, marginBottom: ui.sm }}
                   contentContainerStyle={{
                     paddingVertical: compact ? ui.xs : ui.md,
                     gap: compact ? ui.xs : ui.sm,
                     minHeight: compact ? 190 : 320,
                   }}
-                  onContentSizeChange={() => transcript.current?.scrollToEnd({ animated: false })}
+                  onContentSizeChange={() => {
+                    if (lastId !== lastShown.current) {
+                      lastShown.current = lastId;
+                      transcript.current?.scrollToEnd({ animated: false });
+                    }
+                  }}
                 >
-                  {messages.length === 0 ? (
+                  {items.length === 0 ? (
                     <Text style={styles.meta}>
                       {copy.zh
                         ? `发送消息，开始与 ${activeThread.botName} 共创。`
                         : `Send a message to start working with ${activeThread.botName}.`}
                     </Text>
                   ) : (
-                    messages.map((msg) => {
+                    items.map((item) => {
+                      if ("task" in item)
+                        return (
+                          <TaskCard
+                            key={"task:" + item.task.id}
+                            task={item.task}
+                            selected={chosen === item.task}
+                            colors={colors}
+                            onSelect={() => focusTask(item.task.id)}
+                          />
+                        );
+                      const msg = item.message;
                       const cardNote = formatCardSummary(copy, msg.cardJson);
                       const system = msg.senderKind === "system";
                       const human = msg.senderKind === "human";
@@ -328,7 +447,10 @@ export function BotChatPanel({
                   </Text>
                 ) : null}
 
-                {showManagement && onDelegateTask && otherBots.length > 0 ? (
+                {showManagement &&
+                activeThread.status === "active" &&
+                onDelegateTask &&
+                otherBots.length > 0 ? (
                   <View style={{ marginTop: 8 }}>
                     <Text style={styles.meta}>{copy.delegateTitle}</Text>
                     <View style={styles.row}>
@@ -353,11 +475,18 @@ export function BotChatPanel({
                     />
                     <View style={styles.row}>
                       <Pressable
+                        disabled={pending}
                         onPress={() => {
                           const text = delegatePrompt.trim();
                           if (!text || !resolvedDelegateTarget) return;
-                          onDelegateTask(activeThread.botId, resolvedDelegateTarget, copy.review, text);
-                          setDelegatePrompt("");
+                          void submit(() =>
+                            onDelegateTask(
+                              activeThread.botId,
+                              resolvedDelegateTarget,
+                              text.split("\n")[0]!.slice(0, 60),
+                              text,
+                            ),
+                          );
                         }}
                         style={styles.pill}
                       >
@@ -374,21 +503,34 @@ export function BotChatPanel({
     </>
   );
   if (embedded) return conversation;
+  const nav = (stacked: boolean) => (
+    <ThreadList
+      bots={bots}
+      colors={colors}
+      compact={stacked}
+      threads={threads}
+      selectedId={selectedThreadId}
+      onSelect={onSelectThread}
+      paused={paused}
+    />
+  );
   return (
     <Workspace
       colors={colors}
       compact={!!compact}
-      navigation={(stacked) => (
-        <ThreadList
-          bots={bots}
-          colors={colors}
-          compact={stacked}
-          threads={threads}
-          selectedId={selectedThreadId}
-          onSelect={onSelectThread}
-          paused={paused}
-        />
-      )}
+      navigation={nav}
+      inspectorOpen={open}
+      inspector={
+        activeThread ? (
+          <TaskInspector
+            colors={colors}
+            tasks={scoped}
+            selected={chosen}
+            onSelect={focusTask}
+            onClose={() => setOpen(false)}
+          />
+        ) : null
+      }
     >
       {conversation}
     </Workspace>

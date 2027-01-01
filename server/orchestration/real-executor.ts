@@ -1,3 +1,4 @@
+import { assertTaskOrigin, linkTask } from "../bots/thread-tasks";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -56,6 +57,7 @@ export interface RealRunSnapshot {
 }
 
 export interface DispatchRealMilestoneInput {
+  parentThreadId?: string;
   spaceId: string;
   projectId: string;
   milestoneId: string;
@@ -840,6 +842,7 @@ export class StudioRealExecutor {
     assertSpaceOperational(this.studioDb, input.spaceId);
     assertSafeSpaceId(input.spaceId);
 
+    assertTaskOrigin(this.studioDb, input);
     const project = this.studioDb.db
       .prepare(
         `SELECT id, title, execution_baseline_revision_id
@@ -901,9 +904,18 @@ export class StudioRealExecutor {
       primaryRepo.localPath,
     );
 
+    let pending: RealRunSnapshot | undefined;
     let inventoryRecorded = false;
     let claimedRun: { id: string; fencingToken: number } | null = null;
     try {
+      assertSpaceOperational(this.studioDb, input.spaceId);
+      assertTaskOrigin(this.studioDb, input);
+      if (input.parentThreadId && !this.studioDb.db.prepare(
+        `SELECT id FROM milestones WHERE space_id = ? AND project_id = ? AND id = ?
+          AND execution_baseline_revision_id = ? AND status = 'planned'`,
+      ).get(input.spaceId, input.projectId, input.milestoneId, project.execution_baseline_revision_id)) {
+        throw new Error("MILESTONE_NOT_PLANNED");
+      }
       upsertWorktreeInventory(this.studioDb, {
         id: worktreeId,
         spaceId: input.spaceId,
@@ -969,6 +981,39 @@ export class StudioRealExecutor {
         "- Keep changes minimal, clean, and directly aligned with the frozen specification.",
       ].join("\n");
 
+      const now = new Date().toISOString();
+      const snapshot: RealRunSnapshot = {
+        runId,
+        spaceId: input.spaceId,
+        projectId: input.projectId,
+        milestoneId: input.milestoneId,
+        repoBindingId: primaryRepo.id,
+        worktreeId,
+        worktreePath,
+        branchName,
+        baseSha,
+        candidateSha: null,
+        candidateManifestHash: null,
+        fencingToken: claimed.run.fencingToken,
+        agentId: null,
+        provider: input.provider,
+        stage: "worktree",
+        status: "running",
+        changedFiles: [],
+        previewUrl: null,
+        previewPort: null,
+        briefId: null,
+        passedArtifacts: 0,
+        failedArtifacts: 0,
+        error: null,
+        startedAt: now,
+        updatedAt: now,
+      };
+      this.studioDb.transaction(() => {
+        this.persistRun(snapshot);
+        if (input.parentThreadId) linkTask(this.studioDb, input.spaceId, input.parentThreadId, { runId }, now);
+      });
+      pending = snapshot;
       const session = await this.spawnAgent({
         paseo,
         cwd: worktreePath,
@@ -992,34 +1037,9 @@ export class StudioRealExecutor {
       });
       this.sessions.set(runId, session);
 
-      const now = new Date().toISOString();
-      const snapshot: RealRunSnapshot = {
-        runId,
-        spaceId: input.spaceId,
-        projectId: input.projectId,
-        milestoneId: input.milestoneId,
-        repoBindingId: primaryRepo.id,
-        worktreeId,
-        worktreePath,
-        branchName,
-        baseSha,
-        candidateSha: null,
-        candidateManifestHash: null,
-        fencingToken: claimed.run.fencingToken,
-        agentId: session.agentId,
-        provider: input.provider,
-        stage: "coding",
-        status: "running",
-        changedFiles: [],
-        previewUrl: null,
-        previewPort: null,
-        briefId: null,
-        passedArtifacts: 0,
-        failedArtifacts: 0,
-        error: null,
-        startedAt: now,
-        updatedAt: now,
-      };
+      snapshot.agentId = session.agentId;
+      snapshot.stage = "coding";
+      snapshot.updatedAt = new Date().toISOString();
       this.persistRun(snapshot);
 
       const bgPromise = this.completeInBackground({
@@ -1035,6 +1055,17 @@ export class StudioRealExecutor {
 
       return { ...snapshot };
     } catch (error) {
+      if (pending && !this.closed) {
+        try {
+          this.persistRun({
+            ...pending, stage: "failed", status: "failed",
+            error: error instanceof Error ? error.message : String(error),
+            updatedAt: new Date().toISOString(),
+          });
+        } catch {
+          // A storage failure must not prevent the claim and worktree rollback below.
+        }
+      }
       if (claimedRun) {
         try {
           transitionExecutionRun(this.studioDb, {

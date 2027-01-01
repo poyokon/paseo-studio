@@ -12,6 +12,9 @@ export const ui = {
   header: 54,
   rail: 276,
   split: 740,
+  threePanes: 944,
+  chatRail: 228,
+  inspector: 280,
   reading: 760,
 } as const;
 

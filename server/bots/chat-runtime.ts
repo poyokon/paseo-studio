@@ -961,19 +961,11 @@ export class StudioBotChatRuntime {
     assertSpaceOperational(this.studioDb, input.spaceId);
     assertSafeSpaceId(input.spaceId);
 
-    if (input.parentThreadId) {
-      const parentThread = this.studioDb.db
-        .prepare("SELECT id FROM bot_threads WHERE space_id = ? AND id = ?")
-        .get(input.spaceId, input.parentThreadId) as { id: string } | undefined;
-      if (!parentThread) {
-        throw new Error(`PARENT_THREAD_NOT_IN_SPACE:${input.spaceId}:${input.parentThreadId}`);
-      }
-    }
-
     const reqId = input.requestId?.trim() || `delreq_${randomUUID().slice(0, 10)}`;
     const delegationId = `del_${randomUUID().slice(0, 10)}`;
     const dispatched = dispatchDelegation(this.studioDb, {
       id: delegationId,
+      parentThreadId: input.parentThreadId,
       spaceId: input.spaceId,
       fromBotId: input.fromBotId,
       toBotId: input.toBotId,
@@ -1077,7 +1069,7 @@ export class StudioBotChatRuntime {
           });
           if (input.parentThreadId) {
             appendBotMessage(this.studioDb, {
-              id: `msg_${randomUUID().slice(0, 10)}`,
+              id: `receipt_${dispatched.delegation.id}`,
               spaceId: input.spaceId,
               threadId: input.parentThreadId,
               senderKind: "system",

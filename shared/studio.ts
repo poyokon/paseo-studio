@@ -389,6 +389,7 @@ export type RealRunSnapshotDto = z.infer<typeof realRunSnapshotSchema>;
 export const dispatchRealMilestoneRpc = defineRpc({
   name: "studio.execution.dispatch_real",
   input: z.object({
+    parentThreadId: z.string().min(1).optional(),
     spaceId: safeIdentifierSchema,
     projectId: z.string().min(1),
     milestoneId: z.string().min(1),
@@ -490,6 +491,26 @@ export const listBotThreadsRpc = defineRpc({
   }),
 });
 
+export const threadTaskSchema = z.object({
+  id: z.string(),
+  threadId: z.string(),
+  kind: z.enum(["delegation", "run"]),
+  title: z.string(),
+  owner: z.string(),
+  stage: z.string(),
+  startedAt: z.string(),
+  updatedAt: z.string(),
+  steps: z.array(z.object({ stage: z.string(), at: z.string() })),
+  receipt: z.string().nullable(),
+  error: z.string().nullable(),
+  files: z.array(z.string()),
+  branch: z.string().nullable(),
+  commit: z.string().nullable(),
+  previewUrl: z.string().nullable(),
+  checks: z.array(z.object({ kind: z.string(), outcome: z.string(), count: z.number() })),
+});
+export type ThreadTask = z.infer<typeof threadTaskSchema>;
+
 export const readBotThreadRpc = defineRpc({
   name: "studio.chat.read_thread",
   input: z.object({
@@ -499,6 +520,7 @@ export const readBotThreadRpc = defineRpc({
   output: z.object({
     thread: botThreadSummarySchema.nullable(),
     messages: z.array(botMessageViewSchema),
+    tasks: z.array(threadTaskSchema),
   }),
 });
 
@@ -551,7 +573,7 @@ export const delegateBotTaskRpc = defineRpc({
     fromBotId: z.string().min(1),
     toBotId: z.string().min(1),
     projectId: z.string().nullable().optional(),
-    parentThreadId: z.string().nullable().optional(),
+    parentThreadId: z.string().min(1).nullable().optional(),
     title: z.string().min(1),
     instructions: z.string().min(1),
     timeoutMs: z.number().int().positive().optional(),
