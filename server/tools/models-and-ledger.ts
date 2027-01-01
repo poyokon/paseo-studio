@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { StudioDatabase } from "../db/client";
+import { assertSpaceOperational } from "../spaces/service";
 import type { SpaceScope } from "./personal-tools";
 
 export interface AcpProviderConfig {
@@ -71,6 +72,9 @@ export function recordTokenUsage(
     recordedAt?: string;
   },
 ): { recorded: boolean; deduplicated: boolean } {
+  if (input.spaceScope !== "global_personal") {
+    assertSpaceOperational(studioDb, input.spaceScope);
+  }
   const res = studioDb.db
     .prepare(
       `INSERT OR IGNORE INTO token_ledger (

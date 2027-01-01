@@ -4,7 +4,7 @@ import {
   useRpc,
 } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   approveBriefRpc,
@@ -18,6 +18,7 @@ import {
   type DecisionVerdict,
   dispatchRealMilestoneRpc,
   freezeRevisionRpc,
+  grantDeliveryAuthorizationRpc,
   listPendingBriefsRpc,
   listRealRunsRpc,
   listSpaceBotsRpc,
@@ -26,7 +27,6 @@ import {
   readSpaceOverviewRpc,
   readStudioStatus,
   type RealRunSnapshotDto,
-  runMilestoneCheckAndBriefRpc,
   saveDraftDocRpc,
   shipApprovedMergeRpc,
   type SpaceSummary,
@@ -137,7 +137,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const callCreateProject = useRpc(createProjectRpc);
   const callSaveDraftDoc = useRpc(saveDraftDocRpc);
   const callFreezeRevision = useRpc(freezeRevisionRpc);
-  const callRunCheckAndBrief = useRpc(runMilestoneCheckAndBriefRpc);
+  const callGrantDelivery = useRpc(grantDeliveryAuthorizationRpc);
   const callBindRepo = useRpc(bindProjectRepoRpc);
   const callDispatchReal = useRpc(dispatchRealMilestoneRpc);
   const fetchRealRuns = useRpc(listRealRunsRpc);
@@ -154,6 +154,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const [overview, setOverview] = useState<SpaceOverviewState | null>(null);
   const [realRuns, setRealRuns] = useState<RealRunSnapshotDto[]>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const spaceReqSeqRef = useRef(0);
 
   // Interactive form inputs
   const [newSpaceName, setNewSpaceName] = useState("");
@@ -164,26 +165,29 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const [repoLocalPath, setRepoLocalPath] = useState("");
   const [repoDefaultBranch, setRepoDefaultBranch] = useState("main");
   const [agentProvider, setAgentProvider] = useState("codex/gpt-6-luna");
+  const [agentModeId, setAgentModeId] = useState("auto");
+  const [agentThinkingId, setAgentThinkingId] = useState("medium");
   const [draftDocContent, setDraftDocContent] = useState("");
   const [newTodoTitle, setNewTodoTitle] = useState("");
 
   const refreshSpace = useCallback(
     (spaceId: string | null) => {
       if (!spaceId) return Promise.resolve();
+      const reqSeq = ++spaceReqSeqRef.current;
       return Promise.all([
         fetchBots({ spaceId, includeHidden: false }),
         fetchOverview({ spaceId }),
         fetchRealRuns({ spaceId }),
       ])
         .then(([botRes, overviewRes, runsRes]) => {
+          if (reqSeq !== spaceReqSeqRef.current) return;
           setBots(botRes.bots);
           setOverview(overviewRes);
           setRealRuns(runsRes.runs);
         })
-        .catch(() => {
-          setBots([]);
-          setOverview(null);
-          setRealRuns([]);
+        .catch((error: unknown) => {
+          if (reqSeq !== spaceReqSeqRef.current) return;
+          setFeedback(error instanceof Error ? error.message : String(error));
         });
     },
     [fetchBots, fetchOverview, fetchRealRuns],
@@ -360,27 +364,21 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       });
   }, [activeSpace, callFreezeRevision, refreshGlobal, refreshSpace, visibleOverview]);
 
-  const handleRunMilestoneCheck = useCallback(
-    (milestoneId: string) => {
-      if (!activeSpace || !visibleOverview?.projectId) return;
-      void callRunCheckAndBrief({
-        spaceId: activeSpace.id,
-        projectId: visibleOverview.projectId,
-        milestoneId,
-        authorityUserId: "studio-operator",
+  const handleGrantDelivery = useCallback(() => {
+    if (!activeSpace || !visibleOverview?.projectId) return;
+    void callGrantDelivery({
+      spaceId: activeSpace.id,
+      projectId: visibleOverview.projectId,
+      principalId: "studio-operator",
+      ttlMinutes: 10,
+    })
+      .then((grant) => {
+        setFeedback(`Issued explicit delivery grant ${grant.grantId} (expires ${grant.expiresAt}).`);
       })
-        .then((res) => {
-          setFeedback(
-            `Runner check ${res.passed ? "passed" : "failed"} -> Decision Brief ${res.briefId} queued in Decision Inbox.`,
-          );
-          return Promise.all([refreshGlobal(activeSpace.id), refreshSpace(activeSpace.id)]);
-        })
-        .catch((error: unknown) => {
-          setFeedback(error instanceof Error ? error.message : String(error));
-        });
-    },
-    [activeSpace, callRunCheckAndBrief, refreshGlobal, refreshSpace, visibleOverview],
-  );
+      .catch((error: unknown) => {
+        setFeedback(error instanceof Error ? error.message : String(error));
+      });
+  }, [activeSpace, callGrantDelivery, visibleOverview]);
 
   const handleBindRepo = useCallback(() => {
     if (!activeSpace || !visibleOverview?.projectId) return;
@@ -411,14 +409,16 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const handleDispatchReal = useCallback(
     (milestoneId: string) => {
       if (!activeSpace || !visibleOverview?.projectId) return;
+      const normalizedMode = agentModeId.trim();
+      const normalizedThinking = agentThinkingId.trim();
       void callDispatchReal({
         spaceId: activeSpace.id,
         projectId: visibleOverview.projectId,
         milestoneId,
         authorityUserId: "studio-operator",
         provider: agentProvider.trim() || "codex/gpt-6-luna",
-        modeId: "full-access",
-        thinkingOptionId: "low",
+        ...(normalizedMode ? { modeId: normalizedMode } : {}),
+        ...(normalizedThinking ? { thinkingOptionId: normalizedThinking } : {}),
       })
         .then((run) => {
           setFeedback(
@@ -430,7 +430,16 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
           setFeedback(error instanceof Error ? error.message : String(error));
         });
     },
-    [activeSpace, agentProvider, callDispatchReal, refreshGlobal, refreshSpace, visibleOverview],
+    [
+      activeSpace,
+      agentModeId,
+      agentProvider,
+      agentThinkingId,
+      callDispatchReal,
+      refreshGlobal,
+      refreshSpace,
+      visibleOverview,
+    ],
   );
 
   const handleShipMerge = useCallback(
@@ -440,12 +449,11 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         spaceId: activeSpace.id,
         runId,
         principalId: "studio-operator",
-        grantExplicitDeliveryAuth: true,
       })
         .then((res) => {
           setFeedback(
             res.delivered
-              ? `Delivered merge ${res.mergedCommitSha?.slice(0, 12) ?? ""} (worktree cleaned: ${res.worktreeCleaned}).`
+              ? `Delivered merge ${res.mergedCommitSha?.slice(0, 12) ?? ""} (worktree cleaned: ${res.worktreeCleaned}${res.cleanupWarning ? `, warning: ${res.cleanupWarning}` : ""}).`
               : `Delivery blocked: ${res.reason}`,
           );
           return Promise.all([refreshGlobal(activeSpace.id), refreshSpace(activeSpace.id)]);
@@ -847,6 +855,20 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             placeholderTextColor={theme.colors.foregroundMuted}
             style={styles.input}
           />
+          <TextInput
+            value={agentModeId}
+            onChangeText={setAgentModeId}
+            placeholder="Agent permission mode (e.g. auto)"
+            placeholderTextColor={theme.colors.foregroundMuted}
+            style={styles.input}
+          />
+          <TextInput
+            value={agentThinkingId}
+            onChangeText={setAgentThinkingId}
+            placeholder="Reasoning level (e.g. medium / high)"
+            placeholderTextColor={theme.colors.foregroundMuted}
+            style={styles.input}
+          />
           {(visibleOverview?.milestones ?? []).map((ms) => (
             <View key={ms.id} style={styles.card}>
               <Text style={styles.cardTitle}>
@@ -862,14 +884,6 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
                 >
                   <Text style={styles.primaryBtnText}>
                     Dispatch Real Agent in Worktree
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => handleRunMilestoneCheck(ms.id)}
-                  style={styles.tab}
-                >
-                  <Text style={styles.tabLabel}>
-                    Quick Runner Check
                   </Text>
                 </Pressable>
               </View>
@@ -889,6 +903,9 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
               {run.error ? <Text style={styles.cardBody}>Error: {run.error}</Text> : null}
               {run.stage === "awaiting_decision" ? (
                 <View style={styles.btnRow}>
+                  <Pressable onPress={handleGrantDelivery} style={styles.tab}>
+                    <Text style={styles.tabLabel}>Grant Delivery Auth</Text>
+                  </Pressable>
                   <Pressable onPress={() => handleShipMerge(run.runId)} style={styles.primaryBtn}>
                     <Text style={styles.primaryBtnText}>
                       Ship Approved Merge & Clean Worktree

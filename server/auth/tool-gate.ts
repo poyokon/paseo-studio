@@ -158,7 +158,15 @@ export async function evaluateToolExecution(
   try {
     space = assertSpaceOperational(studioDb, input.spaceId);
   } catch (error) {
-    return finish("denied", error instanceof Error ? error.message : "SPACE_UNAVAILABLE");
+    const reason = error instanceof Error ? error.message : "SPACE_UNAVAILABLE";
+    // Single-writer invariant: never write audit rows on a non-authority host or missing space.
+    if (
+      reason.startsWith("NON_AUTHORITY_HOST_WRITE_DENIED") ||
+      reason.startsWith("SPACE_NOT_FOUND")
+    ) {
+      return { decision: "denied", reason, auditId: `audit_unpersisted_${randomUUID()}` };
+    }
+    return finish("denied", reason);
   }
 
   const bot = getBotIdentity(studioDb, input.spaceId, input.botId);
@@ -245,13 +253,17 @@ interface StoredSecretEntry {
 export class StudioSecretProxy {
   private readonly entries = new Map<string, StoredSecretEntry>();
 
+  private keyFor(spaceId: string, handleId: string): string {
+    return `${spaceId}\u0000${handleId}`;
+  }
+
   public registerHandle(params: {
     handleId: string;
     spaceId: string;
     label: string;
     secretValue: string;
   }): void {
-    this.entries.set(params.handleId, {
+    this.entries.set(this.keyFor(params.spaceId, params.handleId), {
       spaceId: params.spaceId,
       label: params.label,
       value: params.secretValue,
@@ -260,7 +272,7 @@ export class StudioSecretProxy {
   }
 
   public revokeHandle(params: { spaceId: string; handleId: string }): boolean {
-    const entry = this.entries.get(params.handleId);
+    const entry = this.entries.get(this.keyFor(params.spaceId, params.handleId));
     if (!entry || entry.spaceId !== params.spaceId) return false;
     entry.revoked = true;
     entry.value = "";
@@ -281,7 +293,8 @@ export class StudioSecretProxy {
       consumer: (secretValue: string) => Promise<T> | T;
     },
   ): Promise<{ ok: true; result: T } | { ok: false; decision: ToolGateDecisionKind; reason: string }> {
-    const entry = this.entries.get(params.handleId);
+    const key = this.keyFor(params.spaceId, params.handleId);
+    const entry = this.entries.get(key);
     if (!entry) {
       return { ok: false, decision: "denied", reason: "SECRET_HANDLE_NOT_FOUND" };
     }
@@ -309,7 +322,13 @@ export class StudioSecretProxy {
       return { ok: false, decision: gate.decision, reason: gate.reason };
     }
 
-    const result = await params.consumer(entry.value);
+    // Re-verify live handle state after async gate evaluation to close revocation TOCTOU windows.
+    const current = this.entries.get(key);
+    if (!current || current.spaceId !== params.spaceId || current.revoked) {
+      return { ok: false, decision: "denied", reason: "SECRET_REVOKED" };
+    }
+
+    const result = await params.consumer(current.value);
     return { ok: true, result };
   }
 }

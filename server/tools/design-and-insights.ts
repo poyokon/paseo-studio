@@ -26,6 +26,9 @@ export function createDesignAsset(
     rules: string[];
   },
 ): DesignAssetRecord {
+  if (input.spaceScope !== "global_personal") {
+    assertSpaceOperational(studioDb, input.spaceScope);
+  }
   const now = new Date().toISOString();
   studioDb.db
     .prepare(

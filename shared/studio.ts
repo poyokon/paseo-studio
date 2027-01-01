@@ -101,10 +101,14 @@ export const listSpacesRpc = defineRpc({
   }),
 });
 
+export const safeIdentifierSchema = z
+  .string()
+  .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/, "Identifier must use alphanumeric, '-' or '_' characters");
+
 export const createSpaceRpc = defineRpc({
   name: "studio.spaces.create",
   input: z.object({
-    id: z.string().min(1),
+    id: safeIdentifierSchema,
     slug: z.string().min(1),
     name: z.string().min(1),
     isolationMode: spaceIsolationModeSchema.default("logical"),
@@ -288,21 +292,6 @@ export const freezeRevisionRpc = defineRpc({
   }),
 });
 
-export const runMilestoneCheckAndBriefRpc = defineRpc({
-  name: "studio.execution.check_and_brief",
-  input: z.object({
-    spaceId: z.string().min(1),
-    projectId: z.string().min(1),
-    milestoneId: z.string().min(1),
-    authorityUserId: z.string().min(1).default("studio-operator"),
-  }),
-  output: z.object({
-    briefId: z.string(),
-    candidateManifestHash: z.string(),
-    passed: z.boolean(),
-  }),
-});
-
 export const createSpaceTodoRpc = defineRpc({
   name: "studio.todos.create",
   input: z.object({
@@ -314,6 +303,20 @@ export const createSpaceTodoRpc = defineRpc({
     id: z.string(),
     title: z.string(),
     status: z.string(),
+  }),
+});
+
+export const grantDeliveryAuthorizationRpc = defineRpc({
+  name: "studio.auth.grant_delivery",
+  input: z.object({
+    spaceId: z.string().min(1),
+    projectId: z.string().min(1),
+    principalId: z.string().min(1),
+    ttlMinutes: z.number().int().min(1).max(60).default(10),
+  }),
+  output: z.object({
+    grantId: z.string(),
+    expiresAt: z.string(),
   }),
 });
 
@@ -376,7 +379,7 @@ export type RealRunSnapshotDto = z.infer<typeof realRunSnapshotSchema>;
 export const dispatchRealMilestoneRpc = defineRpc({
   name: "studio.execution.dispatch_real",
   input: z.object({
-    spaceId: z.string().min(1),
+    spaceId: safeIdentifierSchema,
     projectId: z.string().min(1),
     milestoneId: z.string().min(1),
     authorityUserId: z.string().min(1).default("studio-operator"),
@@ -384,8 +387,6 @@ export const dispatchRealMilestoneRpc = defineRpc({
     modeId: z.string().optional(),
     thinkingOptionId: z.string().optional(),
     taskPrompt: z.string().optional(),
-    lintCommand: z.string().optional(),
-    testCommand: z.string().optional(),
     agentTimeoutMs: z.number().int().positive().optional(),
   }),
   output: realRunSnapshotSchema,
@@ -418,13 +419,13 @@ export const shipApprovedMergeRpc = defineRpc({
     spaceId: z.string().min(1),
     runId: z.string().min(1),
     principalId: z.string().min(1).default("studio-operator"),
-    grantExplicitDeliveryAuth: z.boolean().default(true),
   }),
   output: z.object({
     delivered: z.boolean(),
     reason: z.string(),
     mergedCommitSha: z.string().nullable(),
     worktreeCleaned: z.boolean(),
+    cleanupWarning: z.string().nullable(),
     agentArchived: z.boolean(),
   }),
 });

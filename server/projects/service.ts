@@ -189,6 +189,13 @@ export function validateTaskTree(milestones: readonly MilestonePlanInput[]): voi
   if (milestones.length === 0) {
     throw new Error("EMPTY_TASK_TREE");
   }
+  const seenSeq = new Set<number>();
+  for (const ms of milestones) {
+    if (seenSeq.has(ms.seq)) {
+      throw new Error(`DUPLICATE_MILESTONE_SEQ:${ms.seq}`);
+    }
+    seenSeq.add(ms.seq);
+  }
   assertDagAcyclic(
     milestones.map((m) => ({ id: m.id, deps: m.dependsOnMilestoneIds })),
     "MILESTONE",
@@ -403,6 +410,10 @@ export function freezeProjectRevision(
       throw new Error(`PROJECT_NOT_FOUND:${input.spaceId}:${input.projectId}`);
     }
 
+    if (input.revisionKind === "initial" && project.execution_baseline_revision_id) {
+      throw new Error("INITIAL_BASELINE_ALREADY_EXISTS");
+    }
+
     if (input.revisionKind === "editorial" && !project.execution_baseline_revision_id) {
       throw new Error("EDITORIAL_REQUIRES_EXISTING_BASELINE");
     }
@@ -485,12 +496,12 @@ export function freezeProjectRevision(
         )
         .run(input.revisionId, input.revisionId, input.spaceId, input.projectId);
 
-      // Materialize Milestones & Issues for initial freeze; handle mid-execution pause/abort for normative revisions.
+      // Materialize Milestones & Issues for initial freeze; handle mid-execution pause/abort + sync for normative revisions.
       if (input.revisionKind === "initial") {
         for (const ms of input.taskTree) {
           studioDb.db
             .prepare(
-              `INSERT OR REPLACE INTO milestones (
+              `INSERT INTO milestones (
                 id, space_id, project_id, seq, title, execution_baseline_revision_id,
                 status, integration_branches_json, preview_refs_json, preview_manifest_hash,
                 total_rework_count, max_total_rework, last_progress_at
@@ -510,7 +521,7 @@ export function freezeProjectRevision(
           for (const issue of ms.issues) {
             studioDb.db
               .prepare(
-                `INSERT OR REPLACE INTO issues (
+                `INSERT INTO issues (
                   id, space_id, project_id, milestone_id, title, execution_baseline_revision_id,
                   status, worktree_refs_json, attempt_count, max_attempts
                 ) VALUES (?, ?, ?, ?, ?, ?, 'queued', '{}', 0, ?)`,
@@ -586,6 +597,83 @@ export function freezeProjectRevision(
                WHERE space_id = ? AND project_id = ? AND status = 'pending'`,
             )
             .run(input.spaceId, input.projectId);
+        }
+
+        // Synchronize undelivered Milestones & Issues onto the new normative execution baseline without cascading deletes.
+        for (const ms of input.taskTree) {
+          const existingMs = studioDb.db
+            .prepare(
+              "SELECT status FROM milestones WHERE space_id = ? AND project_id = ? AND id = ?",
+            )
+            .get(input.spaceId, input.projectId, ms.id) as { status: string } | undefined;
+
+          if (existingMs) {
+            if (existingMs.status !== "delivered") {
+              studioDb.db
+                .prepare(
+                  `UPDATE milestones
+                   SET title = ?, execution_baseline_revision_id = ?, preview_manifest_hash = NULL, last_progress_at = ?
+                   WHERE space_id = ? AND project_id = ? AND id = ?`,
+                )
+                .run(ms.title, input.revisionId, now, input.spaceId, input.projectId, ms.id);
+            }
+          } else {
+            studioDb.db
+              .prepare(
+                `INSERT INTO milestones (
+                  id, space_id, project_id, seq, title, execution_baseline_revision_id,
+                  status, integration_branches_json, preview_refs_json, preview_manifest_hash,
+                  total_rework_count, max_total_rework, last_progress_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'planned', '{}', '{}', NULL, 0, ?, ?)`,
+              )
+              .run(
+                ms.id,
+                input.spaceId,
+                input.projectId,
+                ms.seq,
+                ms.title,
+                input.revisionId,
+                space.quota.maxMilestoneRework,
+                now,
+              );
+          }
+
+          for (const issue of ms.issues) {
+            const existingIssue = studioDb.db
+              .prepare(
+                "SELECT status FROM issues WHERE space_id = ? AND project_id = ? AND id = ?",
+              )
+              .get(input.spaceId, input.projectId, issue.id) as { status: string } | undefined;
+
+            if (existingIssue) {
+              if (existingIssue.status !== "merged_to_milestone") {
+                studioDb.db
+                  .prepare(
+                    `UPDATE issues
+                     SET title = ?, execution_baseline_revision_id = ?
+                     WHERE space_id = ? AND project_id = ? AND id = ?`,
+                  )
+                  .run(issue.title, input.revisionId, input.spaceId, input.projectId, issue.id);
+              }
+            } else {
+              studioDb.db
+                .prepare(
+                  `INSERT INTO issues (
+                    id, space_id, project_id, milestone_id, title, execution_baseline_revision_id,
+                    status, worktree_refs_json, attempt_count, max_attempts
+                  ) VALUES (?, ?, ?, ?, ?, ?, 'queued', '{}', 0, ?)`,
+                )
+                .run(
+                  issue.id,
+                  input.spaceId,
+                  input.projectId,
+                  ms.id,
+                  issue.title,
+                  input.revisionId,
+                  issue.maxAttempts ?? space.quota.maxIssueAttempts,
+                );
+            }
+          }
         }
       }
     } else {

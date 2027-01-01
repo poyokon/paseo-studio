@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 
 export type WorkspaceEntryKind = "git_root" | "git_subrepo" | "non_git";
 
@@ -21,15 +21,44 @@ function isGitDirectory(dirPath: string): boolean {
 }
 
 /**
+ * Resolves the canonical path of `candidate` even when `candidate` does not exist yet
+ * by walking up to the nearest existing ancestor, resolving its symlinks via `realpathSync`,
+ * and re-attaching the remaining non-existent path suffix.
+ */
+function resolveRealPathAllowingMissing(candidate: string): string {
+  const absCandidate = resolve(candidate);
+  if (existsSync(absCandidate)) {
+    return realpathSync(absCandidate);
+  }
+  const missingSegments: string[] = [];
+  let cursor = absCandidate;
+  while (!existsSync(cursor)) {
+    const parent = dirname(cursor);
+    if (parent === cursor) {
+      break;
+    }
+    missingSegments.unshift(relative(parent, cursor));
+    cursor = parent;
+  }
+  const realBase = existsSync(cursor) ? realpathSync(cursor) : cursor;
+  return resolve(realBase, ...missingSegments);
+}
+
+/**
  * Validates that `targetPath` resolves strictly inside `authorizedRoot` (blocking `..` and
- * symlink escapes outside the Space's authorized workspace root).
+ * symlink escapes outside the Space's authorized workspace root, including for not-yet-created files).
  */
 export function resolvePathWithinRoot(authorizedRoot: string, targetPath: string): string {
   const realRoot = realpathSync(resolve(authorizedRoot));
   const candidate = resolve(realRoot, targetPath);
-  const realTarget = existsSync(candidate) ? realpathSync(candidate) : candidate;
+  const realTarget = resolveRealPathAllowingMissing(candidate);
   const rel = relative(realRoot, realTarget);
-  if (rel.startsWith("..") || rel.includes(`..${sep}`) || resolve(realRoot, rel) !== realTarget) {
+  if (
+    rel === ".." ||
+    rel.startsWith(`..${sep}`) ||
+    rel.startsWith("../") ||
+    resolve(realRoot, rel) !== realTarget
+  ) {
     throw new Error("WORKSPACE_PATH_ESCAPE_DENIED");
   }
   return realTarget;

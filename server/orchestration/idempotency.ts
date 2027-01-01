@@ -6,6 +6,7 @@ import {
 } from "../../shared/studio";
 import { evaluateAuthorization } from "../auth/grants";
 import type { StudioDatabase } from "../db/client";
+import { assertSpaceOperational } from "../spaces/service";
 
 export interface ExecutionRunRecord {
   id: string;
@@ -98,7 +99,7 @@ export function claimExecutionRun(
   studioDb: StudioDatabase,
   input: ClaimExecutionRunInput,
 ): ClaimExecutionRunResult {
-  studioDb.assertSpaceWriteAuthority(input.spaceId);
+  assertSpaceOperational(studioDb, input.spaceId);
 
   return studioDb.transaction(() => {
     const existingByReq = studioDb.db
@@ -230,7 +231,7 @@ export function transitionExecutionRun(
     endedAt?: string | null;
   },
 ): { updated: boolean; reason: string } {
-  studioDb.assertSpaceWriteAuthority(params.spaceId);
+  assertSpaceOperational(studioDb, params.spaceId);
 
   return studioDb.transaction(() => {
     const row = studioDb.db
@@ -283,7 +284,13 @@ export function approveDecisionBrief(
   studioDb: StudioDatabase,
   input: ApproveBriefInput,
 ): { approved: boolean; reason: string } {
-  studioDb.assertSpaceWriteAuthority(input.spaceId);
+  const space = assertSpaceOperational(studioDb, input.spaceId);
+  if (
+    space.authorityPolicy.approveMilestonePrincipals.length > 0 &&
+    !space.authorityPolicy.approveMilestonePrincipals.includes(input.decidedBy)
+  ) {
+    return { approved: false, reason: "APPROVAL_AUTHORITY_DENIED" };
+  }
 
   return studioDb.transaction(() => {
     const brief = studioDb.db
@@ -378,6 +385,23 @@ export async function checkDeliveryPreconditions(
     decisionHook?: () => Promise<boolean> | boolean;
   },
 ): Promise<{ eligible: boolean; reason: string }> {
+  let space;
+  try {
+    space = assertSpaceOperational(studioDb, params.spaceId);
+  } catch (error) {
+    return {
+      eligible: false,
+      reason: error instanceof Error ? error.message : "SPACE_UNAVAILABLE",
+    };
+  }
+
+  if (
+    space.authorityPolicy.releasePrincipals.length > 0 &&
+    !space.authorityPolicy.releasePrincipals.includes(params.principalId)
+  ) {
+    return { eligible: false, reason: "RELEASE_AUTHORITY_DENIED" };
+  }
+
   const auth = await evaluateAuthorization(studioDb, {
     spaceId: params.spaceId,
     principalId: params.principalId,
@@ -441,6 +465,7 @@ export async function checkDeliveryPreconditions(
     | undefined;
 
   if (!run) return { eligible: false, reason: "RUN_NOT_FOUND" };
+  if (run.status !== "running") return { eligible: false, reason: `RUN_NOT_RUNNING:${run.status}` };
   if (run.fencing_token !== params.expectedFencingToken) {
     return { eligible: false, reason: "STALE_FENCING_TOKEN" };
   }

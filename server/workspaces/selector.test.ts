@@ -51,6 +51,10 @@ describe("#03 New Workspace sub-repo / Git root / non-Git selector", () => {
       expect(() => resolvePathWithinRoot(spaceRoot, "link-out/secret.txt")).toThrow(
         /WORKSPACE_PATH_ESCAPE_DENIED/,
       );
+      // P0 #3 regression: non-existent child beneath a symlink escaping root MUST also be blocked.
+      expect(() => resolvePathWithinRoot(spaceRoot, "link-out/not-created-yet/new-file.md")).toThrow(
+        /WORKSPACE_PATH_ESCAPE_DENIED/,
+      );
 
       // Escaping symlinks are also excluded from workspace inspection results.
       const inspected = inspectWorkspaceRoot(spaceRoot);

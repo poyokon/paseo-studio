@@ -166,16 +166,19 @@ export function createMilestoneDecisionBrief(
 
     const milestone = studioDb.db
       .prepare(
-        `SELECT preview_refs_json, preview_manifest_hash
+        `SELECT status, preview_refs_json, preview_manifest_hash
          FROM milestones
          WHERE space_id = ? AND project_id = ? AND id = ?`,
       )
       .get(params.spaceId, params.projectId, params.milestoneId) as
-      | { preview_refs_json: string; preview_manifest_hash: string | null }
+      | { status: string; preview_refs_json: string; preview_manifest_hash: string | null }
       | undefined;
 
     if (!project?.execution_baseline_revision_id || !milestone?.preview_manifest_hash) {
       throw new Error("BASELINE_OR_PREVIEW_MISSING_FOR_BRIEF");
+    }
+    if (milestone.status === "paused" || milestone.status === "delivered") {
+      throw new Error(`MILESTONE_NOT_ELIGIBLE_FOR_BRIEF:${milestone.status}`);
     }
 
     const artifacts = studioDb.db
@@ -207,16 +210,21 @@ export function createMilestoneDecisionBrief(
     };
 
     const realIssues = params.realIssues ?? [];
+    const hasVerifiedPass = hostVerifiedMetrics.passedCount > 0;
     const hasBlocker =
       hostVerifiedMetrics.failedCount > 0 || realIssues.some((i) => i.severity === "blocker");
-    const recommendedVerdict: DecisionVerdict = hasBlocker ? "fix_now" : "ship";
+    const recommendedVerdict: DecisionVerdict = hasBlocker
+      ? "fix_now"
+      : hasVerifiedPass
+        ? "ship"
+        : "ask";
 
     const payload: FourLayerDecisionBriefPayload = {
       requirements: {
         targetOutcome: params.targetOutcome,
         executionBaselineRevisionId: project.execution_baseline_revision_id,
         latestRevisionId: project.latest_revision_id ?? project.execution_baseline_revision_id,
-        aligned: !hasBlocker,
+        aligned: !hasBlocker && hasVerifiedPass,
         authorityLabel: params.authorityUserId,
       },
       solutionAndCost: {
@@ -337,6 +345,41 @@ export async function executeAuthorizedDelivery(
       candidateManifestHash: params.expectedCandidateManifestHash,
     });
     externalActionKeysByRepo[target.repoBindingId] = actionKey;
+
+    // Deduplicate against prior completed or external_unknown runs, then persist external_action_key BEFORE adapter call.
+    const dupCheck = studioDb.transaction(() => {
+      const prior = studioDb.db
+        .prepare(
+          `SELECT id, status FROM execution_runs
+           WHERE space_id = ?
+             AND external_action_key = ?
+             AND status IN ('completed', 'external_unknown')
+           LIMIT 1`,
+        )
+        .get(params.spaceId, actionKey) as { id: string; status: string } | undefined;
+      if (prior) {
+        return { duplicate: true, reason: `DUPLICATE_OR_UNKNOWN_EXTERNAL_ACTION:${prior.status}` };
+      }
+      const updated = studioDb.db
+        .prepare(
+          `UPDATE execution_runs
+           SET external_action_key = ?
+           WHERE space_id = ? AND id = ? AND fencing_token = ? AND status = 'running'`,
+        )
+        .run(actionKey, params.spaceId, params.runId, params.expectedFencingToken);
+      if (Number(updated.changes) !== 1) {
+        return { duplicate: true, reason: "RUN_STATE_CHANGED_BEFORE_EXTERNAL_ACTION" };
+      }
+      return { duplicate: false, reason: "RECORDED" };
+    });
+
+    if (dupCheck.duplicate) {
+      return {
+        delivered: false,
+        reason: dupCheck.reason,
+        externalActionKeysByRepo,
+      };
+    }
 
     const outcome = await params.executeAdapter({
       repoBindingId: target.repoBindingId,

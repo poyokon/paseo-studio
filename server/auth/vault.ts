@@ -36,6 +36,10 @@ export class StudioCredentialVault {
   private readonly entries = new Map<string, VaultEntry>();
   private readonly requests = new Map<string, PendingUseRequest>();
 
+  private entryKey(spaceId: string, entryId: string): string {
+    return `${spaceId}\u0000${entryId}`;
+  }
+
   public isUnlocked(): boolean {
     return this.unlocked;
   }
@@ -69,7 +73,7 @@ export class StudioCredentialVault {
     if (!this.unlocked) {
       throw new Error("VAULT_LOCKED");
     }
-    this.entries.set(params.id, {
+    this.entries.set(this.entryKey(params.spaceId, params.id), {
       id: params.id,
       spaceId: params.spaceId,
       name: params.name,
@@ -83,12 +87,14 @@ export class StudioCredentialVault {
   }
 
   public revokeEntry(params: { spaceId: string; entryId: string }): boolean {
-    const entry = this.entries.get(params.entryId);
+    const entry = this.entries.get(this.entryKey(params.spaceId, params.entryId));
     if (!entry || entry.spaceId !== params.spaceId) return false;
     entry.revoked = true;
     entry.secretValue = "";
     for (const req of this.requests.values()) {
-      if (req.entryId === params.entryId) req.revoked = true;
+      if (req.spaceId === params.spaceId && req.entryId === params.entryId) {
+        req.revoked = true;
+      }
     }
     return true;
   }
@@ -100,7 +106,7 @@ export class StudioCredentialVault {
     oneTimeReadEnabled?: boolean;
   }): { requestId: string; status: "pending_approval" } {
     if (!this.unlocked) throw new Error("VAULT_LOCKED");
-    const entry = this.entries.get(params.entryId);
+    const entry = this.entries.get(this.entryKey(params.spaceId, params.entryId));
     if (!entry || entry.spaceId !== params.spaceId || entry.revoked) {
       throw new Error("CREDENTIAL_UNAVAILABLE");
     }
@@ -149,7 +155,7 @@ export class StudioCredentialVault {
     }
     if (!req.approved) return { ok: false, reason: "APPROVAL_REQUIRED" };
 
-    const entry = this.entries.get(req.entryId);
+    const entry = this.entries.get(this.entryKey(params.spaceId, req.entryId));
     if (!entry || entry.spaceId !== params.spaceId || entry.revoked) {
       return { ok: false, reason: "CREDENTIAL_REVOKED" };
     }

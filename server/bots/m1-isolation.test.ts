@@ -171,7 +171,7 @@ describe("M1-5: 4-Space 12-direction zero-crossing isolation, 4-state revocation
           expect(secretAttempt).toEqual({
             ok: false,
             decision: "denied",
-            reason: "SECRET_SPACE_MISMATCH",
+            reason: "SECRET_HANDLE_NOT_FOUND",
           });
         }
       }

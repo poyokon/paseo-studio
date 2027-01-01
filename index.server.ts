@@ -1,13 +1,7 @@
-import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createBotIdentity, listSpaceBots } from "./server/bots/identity";
-import {
-  createMilestoneDecisionBrief,
-  registerMilestonePreview,
-} from "./server/delivery/preview-and-release";
-import { startMilestoneExecution } from "./server/orchestration/factory";
-import { approveDecisionBrief, claimExecutionRun } from "./server/orchestration/idempotency";
+import { approveDecisionBrief } from "./server/orchestration/idempotency";
 import { StudioRealExecutor } from "./server/orchestration/real-executor";
 import { listDraftProposals } from "./server/projects/docs-sync";
 import {
@@ -17,7 +11,6 @@ import {
   listLatestProjectDocuments,
   listProjectRepoBindings,
 } from "./server/projects/service";
-import { runCandidateDeterministicGate } from "./server/qa/gates";
 import { StudioRuntime } from "./server/runtime/lifecycle";
 import { createSpace, listAuthorizedSpaces, setSpacePaused } from "./server/spaces/service";
 import { createTodo, listScopedTodos } from "./server/tools/personal-tools";
@@ -31,6 +24,7 @@ import {
   type DecisionInboxSummary,
   dispatchRealMilestoneRpc,
   freezeRevisionRpc,
+  grantDeliveryAuthorizationRpc,
   listPendingBriefsRpc,
   listRealRunsRpc,
   listSpaceBotsRpc,
@@ -38,7 +32,6 @@ import {
   readRealRunRpc,
   readSpaceOverviewRpc,
   readStudioStatus,
-  runMilestoneCheckAndBriefRpc,
   saveDraftDocRpc,
   shipApprovedMergeRpc,
   submitStudioJob,
@@ -54,6 +47,9 @@ export default function contribute(server: PluginServerContext) {
     studioDb: runtime.studioDb,
     worktreesBaseDir: join(server.dataDir, "worktrees"),
   });
+
+  // Reconcile any in-flight runs left over from a prior plugin reload or host restart.
+  realExecutor.recoverOnStartup();
 
   server.handle(readStudioStatus, () => runtime.readStatus());
   server.handle(submitStudioJob, (input) => runtime.submitJob(input));
@@ -175,102 +171,14 @@ export default function contribute(server: PluginServerContext) {
     };
   });
 
-  server.handle(runMilestoneCheckAndBriefRpc, async (input) => {
-    startMilestoneExecution(runtime.studioDb, {
-      spaceId: input.spaceId,
-      projectId: input.projectId,
-      milestoneId: input.milestoneId,
-    });
-
-    const project = runtime.studioDb.db
-      .prepare("SELECT execution_baseline_revision_id FROM projects WHERE space_id = ? AND id = ?")
-      .get(input.spaceId, input.projectId) as { execution_baseline_revision_id: string | null } | undefined;
-
-    const baselineRevId = project?.execution_baseline_revision_id;
-    if (!baselineRevId) {
-      throw new Error("NO_FROZEN_EXECUTION_BASELINE");
-    }
-
-    const commitSha = `cand_${randomUUID().slice(0, 8)}`;
-    const manifest = { "repo-primary": commitSha };
-    const runId = `run_${randomUUID().slice(0, 12)}`;
-
-    claimExecutionRun(runtime.studioDb, {
-      id: runId,
-      spaceId: input.spaceId,
-      projectId: input.projectId,
-      milestoneId: input.milestoneId,
-      executionBaselineRevisionId: baselineRevId,
-      stage: "verify",
-      targetKey: `${input.milestoneId}:${runId}`,
-      attemptNo: 1,
-      requestId: `req_${runId}`,
-      commitShaByRepo: manifest,
-    });
-
-    const gate = await runCandidateDeterministicGate(runtime.studioDb, {
-      spaceId: input.spaceId,
-      runId,
-      executionBaselineRevisionId: baselineRevId,
-      commitShaByRepo: manifest,
-      executeArchLint: () => ({
-        passed: true,
-        exitCode: 0,
-        executedTestCount: 5,
-        assertionDelta: 0,
-        durationMs: 12,
-        rawLog: "5 hard guardrails passed",
-        summary: "5 hard guardrails passed",
-      }),
-      executeIntegrationTests: () => ({
-        passed: true,
-        exitCode: 0,
-        executedTestCount: 18,
-        assertionDelta: 0,
-        durationMs: 180,
-        rawLog: "18 deterministic integration tests passed",
-        summary: "18 deterministic integration tests passed",
-      }),
-    });
-
-    registerMilestonePreview(runtime.studioDb, {
-      spaceId: input.spaceId,
-      projectId: input.projectId,
-      milestoneId: input.milestoneId,
-      previewRefsByRepo: {
-        "repo-primary": {
-          url: "http://127.0.0.1:41000",
-          commitSha,
-          port: 41000,
-          builtAt: new Date().toISOString(),
-        },
-      },
-    });
-
-    const brief = createMilestoneDecisionBrief(runtime.studioDb, {
-      briefId: `brief_${randomUUID().slice(0, 10)}`,
-      spaceId: input.spaceId,
-      projectId: input.projectId,
-      milestoneId: input.milestoneId,
-      authorityUserId: input.authorityUserId,
-      targetOutcome: `Verify and ship ${input.milestoneId}`,
-      mechanismSummary: "Isolated runner deterministic verification + preview registration",
-      costAndTradeoffs: ["Headless checks ran in <200ms"],
-      affectedModules: ["server/", "client/"],
-      verifiedFacts: ["5 hard guardrails passed", "18 deterministic integration tests passed"],
-    });
-
-    return {
-      briefId: brief.briefId,
-      candidateManifestHash: brief.candidateManifestHash,
-      passed: gate.passed,
-    };
-  });
-
   server.handle(createSpaceTodoRpc, ({ id, spaceId, title }) => {
     const todo = createTodo(runtime.studioDb, { id, spaceScope: spaceId, title });
     return { id: todo.id, title: todo.title, status: todo.status };
   });
+
+  server.handle(grantDeliveryAuthorizationRpc, (input) =>
+    realExecutor.grantDeliveryAuthorization(input),
+  );
 
   server.handle(bindProjectRepoRpc, (input) => realExecutor.bindProjectRepository(input));
 

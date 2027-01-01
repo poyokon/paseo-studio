@@ -92,6 +92,10 @@ export function requestTodoDeleteConfirmation(
   studioDb: StudioDatabase,
   params: { spaceScope: SpaceScope; todoId: string; expiresAtIso: string },
 ): { token: string; expiresAtIso: string } {
+  assertScopeWritable(studioDb, params.spaceScope);
+  if (Number.isNaN(Date.parse(params.expiresAtIso))) {
+    throw new Error("INVALID_DELETE_EXPIRY");
+  }
   const token = `del_${randomUUID()}`;
   studioDb.db
     .prepare(
@@ -107,6 +111,7 @@ export function confirmTodoDelete(
   studioDb: StudioDatabase,
   params: { spaceScope: SpaceScope; todoId: string; token: string; nowIso?: string },
 ): { deleted: boolean; reason: string } {
+  assertScopeWritable(studioDb, params.spaceScope);
   const row = studioDb.db
     .prepare(
       `SELECT delete_token, delete_token_expires_at
@@ -120,8 +125,9 @@ export function confirmTodoDelete(
   if (!row || !row.delete_token || row.delete_token !== params.token) {
     return { deleted: false, reason: "INVALID_DELETE_TOKEN" };
   }
-  const nowIso = params.nowIso ?? new Date().toISOString();
-  if (!row.delete_token_expires_at || row.delete_token_expires_at <= nowIso) {
+  const nowMs = Date.parse(params.nowIso ?? new Date().toISOString());
+  const expiresMs = row.delete_token_expires_at ? Date.parse(row.delete_token_expires_at) : Number.NaN;
+  if (Number.isNaN(nowMs) || Number.isNaN(expiresMs) || expiresMs <= nowMs) {
     return { deleted: false, reason: "DELETE_TOKEN_EXPIRED" };
   }
 
@@ -177,7 +183,7 @@ export function savePromptBookmark(
     .prepare(
       `INSERT INTO prompt_bookmarks (id, space_scope, label, prompt_text, sort_order, updated_at)
        VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
+       ON CONFLICT(space_scope, id) DO UPDATE SET
          label = excluded.label,
          prompt_text = excluded.prompt_text,
          sort_order = excluded.sort_order,
@@ -240,7 +246,7 @@ export function upsertSessionOutline(
     .prepare(
       `INSERT INTO session_outlines (id, space_scope, thread_id, chapters_json, notes_json, updated_at)
        VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(thread_id) DO UPDATE SET
+       ON CONFLICT(space_scope, thread_id) DO UPDATE SET
          chapters_json = excluded.chapters_json,
          notes_json = excluded.notes_json,
          updated_at = excluded.updated_at`,

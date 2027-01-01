@@ -135,6 +135,7 @@ describe("M5: Full 32-feature parity tools, spaceScope isolation, decoupled assi
   it("masks ACP secrets, deduplicates Token ledger on reconnect, and guards Fingerprint probes (#26/#27/#28)", async () => {
     const studioDb = new StudioDatabase({ dbPath: ":memory:", hostId: "host-1" });
     try {
+      createSpace(studioDb, { id: "space-1", slug: "space-1", name: "Space 1", isolationMode: "logical", defaultProfile: "solo_autonomous" });
       const registry = new AcpProviderRegistry();
       registry.register({ id: "acp-on", name: "Enabled ACP", command: "acp-cli", enabled: true, apiKeySecret: "synthetic-key" });
       registry.register({ id: "acp-off", name: "Disabled ACP", command: "acp-off", enabled: false });

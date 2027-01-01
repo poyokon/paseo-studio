@@ -533,21 +533,24 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
         CREATE INDEX idx_studio_todos_scope ON studio_todos (space_scope, status);
 
         CREATE TABLE prompt_bookmarks (
-          id TEXT PRIMARY KEY,
+          id TEXT NOT NULL,
           space_scope TEXT NOT NULL,
           label TEXT NOT NULL,
           prompt_text TEXT NOT NULL,
           sort_order INTEGER NOT NULL DEFAULT 0,
-          updated_at TEXT NOT NULL
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (space_scope, id)
         );
 
         CREATE TABLE session_outlines (
-          id TEXT PRIMARY KEY,
+          id TEXT NOT NULL,
           space_scope TEXT NOT NULL,
-          thread_id TEXT NOT NULL UNIQUE,
+          thread_id TEXT NOT NULL,
           chapters_json TEXT NOT NULL,
           notes_json TEXT NOT NULL,
-          updated_at TEXT NOT NULL
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (space_scope, id),
+          UNIQUE (space_scope, thread_id)
         );
 
         CREATE TABLE token_ledger (
@@ -555,11 +558,12 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
           space_scope TEXT NOT NULL,
           provider TEXT NOT NULL,
           model TEXT NOT NULL,
-          turn_key TEXT NOT NULL UNIQUE,
+          turn_key TEXT NOT NULL,
           input_tokens INTEGER NOT NULL DEFAULT 0,
           output_tokens INTEGER NOT NULL DEFAULT 0,
           duration_ms INTEGER NOT NULL DEFAULT 0,
-          recorded_at TEXT NOT NULL
+          recorded_at TEXT NOT NULL,
+          UNIQUE (space_scope, turn_key)
         );
 
         CREATE TABLE model_fingerprints (
@@ -573,7 +577,7 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
         );
 
         CREATE TABLE design_assets (
-          id TEXT PRIMARY KEY,
+          id TEXT NOT NULL,
           space_scope TEXT NOT NULL,
           title TEXT NOT NULL,
           kind TEXT NOT NULL CHECK (kind IN ('scan', 'image', 'rule')),
@@ -581,7 +585,8 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
           adopted_project_id TEXT,
           adopted_proposal_id TEXT,
           status TEXT NOT NULL CHECK (status IN ('raw', 'reviewed', 'adopted', 'reverted')),
-          updated_at TEXT NOT NULL
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (space_scope, id)
         );
 
         CREATE TABLE insight_analyses (
@@ -604,6 +609,46 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
         DROP TABLE IF EXISTS prompt_bookmarks;
         DROP TABLE IF EXISTS studio_todos;
       `);
+    },
+  },
+  {
+    version: 6,
+    name: "real_execution_persistence",
+    up(db) {
+      db.exec(`
+        CREATE TABLE real_execution_state (
+          run_id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          milestone_id TEXT NOT NULL,
+          repo_binding_id TEXT NOT NULL,
+          worktree_id TEXT NOT NULL,
+          worktree_path TEXT NOT NULL,
+          branch_name TEXT NOT NULL,
+          base_sha TEXT NOT NULL,
+          candidate_sha TEXT,
+          candidate_manifest_hash TEXT,
+          fencing_token INTEGER NOT NULL,
+          agent_id TEXT,
+          provider TEXT NOT NULL,
+          stage TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed')),
+          changed_files_json TEXT NOT NULL DEFAULT '[]',
+          preview_url TEXT,
+          preview_port INTEGER,
+          brief_id TEXT,
+          passed_artifacts INTEGER NOT NULL DEFAULT 0,
+          failed_artifacts INTEGER NOT NULL DEFAULT 0,
+          error TEXT,
+          started_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, run_id),
+          FOREIGN KEY (space_id, run_id) REFERENCES execution_runs(space_id, id) ON DELETE CASCADE
+        );
+      `);
+    },
+    down(db) {
+      db.exec("DROP TABLE IF EXISTS real_execution_state;");
     },
   },
 ];
