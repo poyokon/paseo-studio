@@ -502,12 +502,26 @@ export const readBotThreadRpc = defineRpc({
   }),
 });
 
+export const previewPlanningContextRpc = defineRpc({
+  name: "studio.chat.preview_context",
+  input: z.object({
+    spaceId: safeIdentifierSchema,
+    projectId: z.string().min(1),
+    threadId: z.string().min(1),
+    bindingId: z.string().min(1),
+    files: z.array(z.string().min(1).max(160)).max(5),
+    includeCi: z.boolean(),
+  }),
+  output: z.object({ id: z.string(), text: z.string() }),
+});
+
 export const sendBotChatMessageRpc = defineRpc({
   name: "studio.chat.send_message",
   input: z.object({
     spaceId: safeIdentifierSchema,
     threadId: z.string().min(1),
     senderId: z.string().min(1).default("studio-operator"),
+    contextId: z.string().uuid().optional(),
     body: z.string().min(1),
     timeoutMs: z.number().int().positive().optional(),
   }),
@@ -568,6 +582,27 @@ export const listDelegationsRpc = defineRpc({
   }),
 });
 
+export const readPlanDocumentRpc = defineRpc({
+  name: "studio.docs.read_document",
+  input: z.object({
+    spaceId: safeIdentifierSchema,
+    projectId: z.string().min(1),
+    docId: z.string().min(1),
+    version: z.number().int().positive(),
+  }),
+  output: z.object({ kind: z.string(), content: z.string(), hash: z.string() }),
+});
+
+export const readDraftProposalRpc = defineRpc({
+  name: "studio.docs.read_proposal",
+  input: z.object({
+    spaceId: safeIdentifierSchema,
+    projectId: z.string().min(1),
+    proposalId: z.string().min(1),
+  }),
+  output: z.object({ kind: z.string(), content: z.string(), hash: z.string() }),
+});
+
 export const reviewDraftProposalRpc = defineRpc({
   name: "studio.docs.review_proposal",
   input: z.object({
@@ -575,6 +610,7 @@ export const reviewDraftProposalRpc = defineRpc({
     projectId: z.string().min(1),
     proposalId: z.string().min(1),
     decision: z.enum(["accept", "reject"]),
+    expectedContentHash: z.string().min(1),
     targetDocId: z.string().optional(),
   }),
   output: z.object({

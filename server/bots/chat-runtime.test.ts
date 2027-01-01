@@ -4,7 +4,8 @@ import { join } from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import { describe, expect, it } from "vitest";
 import { StudioDatabase } from "../db/client";
-import { listDraftProposals, reviewDraftProposal } from "../projects/docs-sync";
+import { migrateUp, migrateDown } from "../db/migrations";
+import { listDraftProposals, readPendingProposal, reviewDraftProposal } from "../projects/docs-sync";
 import {
   createDraftDocumentVersion,
   createProject,
@@ -48,7 +49,7 @@ describe("StudioBotChatRuntime & Plan & Design Co-Creation Room", () => {
                   '{"title":"Architecture Draft","status":"Proposed","sections":[{"title":"Core","items":["Strict space isolation"]}]}',
                   "```",
                   "```studio-doc:architecture",
-                  "# Proposed Architecture v2\nAll writes scoped by space_id.",
+                  "# Proposed Architecture v2\nAll writes scoped by space_id." + " detail".repeat(60) + " End.",
                   "```",
                 ].join("\n"),
               };
@@ -135,12 +136,25 @@ describe("StudioBotChatRuntime & Plan & Design Co-Creation Room", () => {
       const proposals = listDraftProposals(studioDb, { spaceId: "space-a", projectId: "proj-a" });
       expect(proposals).toHaveLength(1);
       expect(proposals[0]?.status).toBe("pending");
+      expect(proposals[0]?.source).toBe("bot");
+
+      const scope = { spaceId: "space-a", projectId: "proj-a", proposalId: proposals[0]!.id };
+      migrateDown(studioDb.db, 7);
+      expect(listDraftProposals(studioDb, scope)[0]?.source).toBe("human");
+      migrateUp(studioDb.db);
+      expect(listDraftProposals(studioDb, scope)).toEqual(proposals);
+      expect(readPendingProposal(studioDb, scope).content.slice(240)).toContain("End.");
+      expect(() => readPendingProposal(studioDb, { ...scope, projectId: "other" })).toThrow("NOT_FOUND");
+      expect(() => reviewDraftProposal(studioDb, {
+        ...scope, decision: "accept", expectedContentHash: "stale",
+      })).toThrow("CONTENT_CHANGED");
 
       // Human accepts proposal -> creates NEW draft v2 (never self-freezes!).
       const accepted = reviewDraftProposal(studioDb, {
         spaceId: "space-a",
         projectId: "proj-a",
         proposalId: proposals[0]!.id,
+        expectedContentHash: proposals[0]!.proposedContentHash,
         decision: "accept",
       });
       expect(accepted).toEqual({

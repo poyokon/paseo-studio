@@ -14,7 +14,15 @@ The workbench and sidebar follow the Paseo app language. English locales use Eng
 
 ## Scope
 
-The main branch keeps only the core delivery loop (Project → documents → freeze → worktree run → checks → preview → brief → approve → merge) plus Bot chat, delegation, and handoff. Earlier peripheral modules (credential vault, tool gate, observability, exploratory QA, model ledger, design assets, updater) were removed to keep the surface small; they remain available in Git history. Database tables are unchanged, so existing databases keep working.
+The main branch keeps only the core delivery loop (Project → documents → freeze → worktree run → checks → preview → brief → approve → merge) plus Bot chat, delegation, and handoff. Earlier peripheral modules (credential vault, tool gate, observability, exploratory QA, model ledger, design assets, updater) were removed to keep the surface small; they remain available in Git history. Schema version 8 identifies Bot proposals by their originating thread within the same space and project. It preserves proposal bodies and prior decisions.
+
+## Reviewing a plan
+
+Open Plan & Design and select a project conversation. Use the repository picker to preview a filtered tree and up to five files from the local default branch. Studio reads committed Git blobs only. Binary, oversized and potentially sensitive files can be omitted. Check the preview for private information before sending. Sending shares that snapshot with the selected Bot provider for one turn. The preview expires after ten minutes.
+
+GitHub checks are optional. They require a GitHub origin and an authenticated GitHub CLI on the host. Studio reports a bounded sample of push runs for the same commit, including failed jobs and steps. This summary excludes raw logs and does not determine merge eligibility.
+
+Open a proposal to load its full text. Accepting it creates a draft only if the content still matches the reviewed version. Paused spaces allow reading without acting on proposals.
 
 ## Project Structure
 

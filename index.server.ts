@@ -7,6 +7,7 @@ import { approveDecisionBrief } from "./server/orchestration/idempotency";
 import { StudioRealExecutor } from "./server/orchestration/real-executor";
 import {
   listDraftProposals,
+  readPendingProposal,
   reviewDraftProposal,
 } from "./server/projects/docs-sync";
 import {
@@ -40,11 +41,14 @@ import {
   listSpaceBotsRpc,
   listSpacesRpc,
   readBotThreadRpc,
+  readDraftProposalRpc,
+  readPlanDocumentRpc,
   readRealRunRpc,
   readSpaceOverviewRpc,
   readStudioStatus,
   reviewDraftProposalRpc,
   saveDraftDocRpc,
+  previewPlanningContextRpc,
   sendBotChatMessageRpc,
   shipApprovedMergeRpc,
   submitStudioJob,
@@ -217,6 +221,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(createBotThreadRpc, (input) => botChat.createThread(input));
   server.handle(listBotThreadsRpc, (input) => ({ threads: botChat.listThreads(input) }));
   server.handle(readBotThreadRpc, (input) => botChat.readThreadState(input));
+  server.handle(previewPlanningContextRpc, (input) => botChat.planning.preview(runtime.studioDb, input));
   server.handle(sendBotChatMessageRpc, (input) => botChat.sendMessage(server.paseo, input));
   server.handle(handoffBotThreadRpc, (input) => botChat.handoffThread(input));
   server.handle(delegateBotTaskRpc, (input) => botChat.executeDelegation(server.paseo, input));
@@ -231,6 +236,14 @@ export default function contribute(server: PluginServerContext) {
       updatedAt: d.updatedAt,
     })),
   }));
+  server.handle(readPlanDocumentRpc, (input) => {
+    runtime.studioDb.assertSpaceWriteAuthority(input.spaceId);
+    const doc = listLatestProjectDocuments(runtime.studioDb, input)
+      .find(d => d.id === input.docId && d.version === input.version);
+    if (!doc) throw new Error("PLAN_DOCUMENT_CHANGED");
+    return { kind: doc.kind, content: doc.content, hash: doc.contentHash };
+  });
+  server.handle(readDraftProposalRpc, (input) => readPendingProposal(runtime.studioDb, input));
   server.handle(reviewDraftProposalRpc, (input) => reviewDraftProposal(runtime.studioDb, input));
 
   server.handle(listPendingBriefsRpc, ({ spaceId }) => {
