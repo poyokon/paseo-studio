@@ -4,12 +4,17 @@ import {
   useRpc,
 } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import {
+  approveBriefRpc,
   type BotSummary,
+  type DecisionInboxSummary,
+  type DecisionVerdict,
+  listPendingBriefsRpc,
   listSpaceBotsRpc,
   listSpacesRpc,
+  readSpaceOverviewRpc,
   readStudioStatus,
   type SpaceSummary,
   STUDIO_SCREEN_ID,
@@ -18,7 +23,7 @@ import {
 import { BUILTIN_ROLE_TEMPLATES } from "../shared/templates";
 import { DecisionInboxPanel } from "./decision-inbox-panel";
 import { GovernancePanel } from "./governance-panel";
-import { PlanDesignPanel } from "./plan-design-panel";
+import { PlanDesignPanel, type PlanDesignDocSummary } from "./plan-design-panel";
 
 type StudioSurfaceId =
   | "control_tower"
@@ -26,6 +31,16 @@ type StudioSurfaceId =
   | "plan_design"
   | "execution"
   | "governance";
+
+interface SpaceOverviewState {
+  projectTitle: string;
+  latestRevisionId: string | null;
+  executionBaselineRevisionId: string | null;
+  documents: PlanDesignDocSummary[];
+  pendingDraftProposalCount: number;
+  openAlertCount: number;
+  activeWorktreeCount: number;
+}
 
 const SURFACES: readonly { id: StudioSurfaceId; label: string; description: string }[] = [
   {
@@ -69,52 +84,79 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const fetchStatus = useRpc(readStudioStatus);
   const fetchSpaces = useRpc(listSpacesRpc);
   const fetchBots = useRpc(listSpaceBotsRpc);
+  const fetchBriefs = useRpc(listPendingBriefsRpc);
+  const fetchOverview = useRpc(readSpaceOverviewRpc);
+  const submitApproval = useRpc(approveBriefRpc);
 
   const [activeSurface, setActiveSurface] = useState<StudioSurfaceId>("control_tower");
   const [status, setStatus] = useState<StudioStatus | null>(null);
   const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
   const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(null);
   const [bots, setBots] = useState<BotSummary[]>([]);
+  const [pendingBriefs, setPendingBriefs] = useState<DecisionInboxSummary[]>([]);
+  const [overview, setOverview] = useState<SpaceOverviewState | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([fetchStatus({}), fetchSpaces({})])
-      .then(([snapshot, spaceList]) => {
-        if (cancelled) return;
+  const refreshGlobal = useCallback(() => {
+    return Promise.all([fetchStatus({}), fetchSpaces({}), fetchBriefs({})])
+      .then(([snapshot, spaceList, briefList]) => {
         setStatus(snapshot);
         setSpaces(spaceList.spaces);
+        setPendingBriefs(briefList.items);
         setSelectedSpaceId((prev) => prev ?? spaceList.spaces[0]?.id ?? null);
         setErrorMessage(null);
       })
       .catch((error: unknown) => {
-        if (!cancelled) {
-          setErrorMessage(error instanceof Error ? error.message : String(error));
-        }
+        setErrorMessage(error instanceof Error ? error.message : String(error));
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [fetchStatus, fetchSpaces]);
+  }, [fetchBriefs, fetchSpaces, fetchStatus]);
+
+  useEffect(() => {
+    void refreshGlobal();
+  }, [refreshGlobal]);
 
   useEffect(() => {
     if (!selectedSpaceId) return;
     let cancelled = false;
-    fetchBots({ spaceId: selectedSpaceId, includeHidden: false })
-      .then((res) => {
-        if (!cancelled) setBots(res.bots);
+    Promise.all([
+      fetchBots({ spaceId: selectedSpaceId, includeHidden: false }),
+      fetchOverview({ spaceId: selectedSpaceId }),
+    ])
+      .then(([botRes, overviewRes]) => {
+        if (cancelled) return;
+        setBots(botRes.bots);
+        setOverview(overviewRes);
       })
       .catch(() => {
-        if (!cancelled) setBots([]);
+        if (cancelled) return;
+        setBots([]);
+        setOverview(null);
       });
     return () => {
       cancelled = true;
     };
-  }, [fetchBots, selectedSpaceId]);
+  }, [fetchBots, fetchOverview, selectedSpaceId]);
+
+  const handleDecide = useCallback(
+    (briefId: string, verdict: DecisionVerdict) => {
+      const target = pendingBriefs.find((b) => b.briefId === briefId);
+      if (!target) return;
+      void submitApproval({
+        spaceId: target.spaceId,
+        briefId: target.briefId,
+        expectedBaselineRevisionId: target.executionBaselineRevisionId,
+        expectedPreviewManifestHash: target.candidateManifestHash,
+        verdict,
+        decidedBy: "studio-operator",
+      }).then(() => refreshGlobal());
+    },
+    [pendingBriefs, refreshGlobal, submitApproval],
+  );
 
   const currentSurface = SURFACES.find((item) => item.id === activeSurface) ?? SURFACES[0];
   const activeSpace = spaces.find((s) => s.id === selectedSpaceId) ?? null;
   const visibleBots = activeSpace ? bots : [];
+  const visibleOverview = activeSpace ? overview : null;
 
   const panelColors = useMemo(
     () => ({
@@ -209,13 +251,20 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       <View style={styles.tabRow}>
         {SURFACES.map((surface) => {
           const isActive = surface.id === activeSurface;
+          const badge =
+            surface.id === "decision_inbox" && pendingBriefs.length > 0
+              ? ` (${pendingBriefs.length})`
+              : "";
           return (
             <Pressable
               key={surface.id}
               onPress={() => setActiveSurface(surface.id)}
               style={[styles.tab, isActive ? styles.tabActive : null]}
             >
-              <Text style={styles.tabLabel}>{surface.label}</Text>
+              <Text style={styles.tabLabel}>
+                {surface.label}
+                {badge}
+              </Text>
             </Pressable>
           );
         })}
@@ -242,7 +291,8 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
 
       {activeSurface === "decision_inbox" ? (
         <DecisionInboxPanel
-          items={[]}
+          items={pendingBriefs}
+          onDecide={handleDecide}
           compact={layout.compact}
           colors={panelColors}
           fontSize={theme.fontSize}
@@ -251,11 +301,11 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
 
       {activeSurface === "plan_design" ? (
         <PlanDesignPanel
-          projectTitle={activeSpace ? `${activeSpace.name} Project` : "New Project"}
-          latestRevisionId={null}
-          executionBaselineRevisionId={null}
-          documents={[]}
-          pendingDraftProposalCount={0}
+          projectTitle={visibleOverview?.projectTitle ?? "New Project"}
+          latestRevisionId={visibleOverview?.latestRevisionId ?? null}
+          executionBaselineRevisionId={visibleOverview?.executionBaselineRevisionId ?? null}
+          documents={visibleOverview?.documents ?? []}
+          pendingDraftProposalCount={visibleOverview?.pendingDraftProposalCount ?? 0}
           compact={layout.compact}
           colors={panelColors}
           fontSize={theme.fontSize}
@@ -271,8 +321,8 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
           paused={activeSpace.paused}
           faultCount={activeSpace.faultCount}
           guardrailRuleCount={5}
-          openAlertCount={0}
-          activeWorktreeCount={0}
+          openAlertCount={visibleOverview?.openAlertCount ?? 0}
+          activeWorktreeCount={visibleOverview?.activeWorktreeCount ?? 0}
           compact={layout.compact}
           colors={panelColors}
           fontSize={theme.fontSize}

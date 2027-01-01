@@ -135,6 +135,73 @@ export const createSpaceBotRpc = defineRpc({
   output: botSummarySchema,
 });
 
+export const decisionInboxSummarySchema = z.object({
+  briefId: z.string().min(1),
+  spaceId: z.string().min(1),
+  projectTitle: z.string(),
+  milestoneTitle: z.string(),
+  executionBaselineRevisionId: z.string(),
+  candidateManifestHash: z.string(),
+  recommendedVerdict: decisionVerdictSchema,
+  passedArtifacts: z.number().int().nonnegative(),
+  failedArtifacts: z.number().int().nonnegative(),
+  unverifiedArtifacts: z.number().int().nonnegative(),
+  totalDurationMs: z.number().int().nonnegative(),
+  previewFresh: z.boolean(),
+});
+export type DecisionInboxSummary = z.infer<typeof decisionInboxSummarySchema>;
+
+export const listPendingBriefsRpc = defineRpc({
+  name: "studio.briefs.pending",
+  input: z.object({
+    spaceId: z.string().optional(),
+  }).default({}),
+  output: z.object({
+    items: z.array(decisionInboxSummarySchema),
+  }),
+});
+
+export const approveBriefRpc = defineRpc({
+  name: "studio.briefs.approve",
+  input: z.object({
+    spaceId: z.string().min(1),
+    briefId: z.string().min(1),
+    expectedBaselineRevisionId: z.string().min(1),
+    expectedPreviewManifestHash: z.string().min(1),
+    verdict: decisionVerdictSchema,
+    decidedBy: z.string().min(1),
+    note: z.string().optional(),
+  }),
+  output: z.object({
+    approved: z.boolean(),
+    reason: z.string(),
+  }),
+});
+
+export const readSpaceOverviewRpc = defineRpc({
+  name: "studio.space.overview",
+  input: z.object({
+    spaceId: z.string().min(1),
+  }),
+  output: z.object({
+    projectTitle: z.string(),
+    latestRevisionId: z.string().nullable(),
+    executionBaselineRevisionId: z.string().nullable(),
+    documents: z.array(
+      z.object({
+        id: z.string(),
+        kind: z.string(),
+        version: z.number().int(),
+        status: z.string(),
+        contentPreview: z.string(),
+      }),
+    ),
+    pendingDraftProposalCount: z.number().int().nonnegative(),
+    openAlertCount: z.number().int().nonnegative(),
+    activeWorktreeCount: z.number().int().nonnegative(),
+  }),
+});
+
 /**
  * Computes a deterministic SHA-256 hash over an ordered multi-repo manifest.
  * Any commit change in any bound repository produces a distinct hash.
