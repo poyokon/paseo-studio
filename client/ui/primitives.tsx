@@ -11,6 +11,7 @@ export function Action({
   onPress,
   primary,
   selected,
+  expanded,
   disabled,
   icon,
   dense,
@@ -22,6 +23,7 @@ export function Action({
   onPress: () => void;
   primary?: boolean;
   selected?: boolean;
+  expanded?: boolean;
   disabled?: boolean;
   icon?: string;
   dense?: boolean;
@@ -32,7 +34,8 @@ export function Action({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ disabled, selected }}
+      accessibilityState={{ disabled, selected, expanded }}
+      aria-expanded={expanded}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => ({
@@ -57,8 +60,12 @@ export function Action({
       ) : null}
       <View style={{ flexShrink: 1, flexGrow: trailing ? 1 : 0, minWidth: 0 }}>
         <Text
-          numberOfLines={dense ? 2 : undefined}
-          style={{ fontSize: size.body, fontWeight: selected || primary ? "600" : "400", color: ink }}
+          numberOfLines={dense && expanded === undefined ? 2 : undefined}
+          style={{
+            fontSize: expanded === undefined ? size.body : size.caption,
+            fontWeight: selected || primary ? "600" : "400",
+            color: expanded === undefined ? ink : colors.foregroundMuted,
+          }}
         >
           {label}
         </Text>

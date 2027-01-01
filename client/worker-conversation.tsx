@@ -156,6 +156,85 @@ export function WorkerList({
   );
 }
 
+const clock = (s: string) =>
+  new Date(s).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+type Entry = WorkerLog["entries"][number];
+
+function groupActivity(events: Entry[]) {
+  const groups: ({ kind: "tools"; calls: Entry[] } | Entry)[] = [];
+  for (const event of events) {
+    const previous = groups.at(-1);
+    if (event.kind !== "tool") groups.push(event);
+    else if (previous?.kind === "tools") previous.calls.push(event);
+    else groups.push({ kind: "tools", calls: [event] });
+  }
+  return groups;
+}
+
+function toolSummary(calls: Entry[], zh: boolean) {
+  const commands = calls.filter((e) => e.text === "shell" || e.text === "exec_command").length;
+  const patches = calls.filter((e) => e.text === "apply_patch").length;
+  const other = calls.length - commands - patches;
+  const parts: string[] = [];
+  const add = (n: number, cn: string, en: string) => {
+    if (n) parts.push(zh ? n + " " + cn : n + " " + en + (n === 1 ? "" : "s"));
+  };
+  add(commands, "条命令", "command");
+  add(patches, "次补丁操作", "patch operation");
+  add(other, commands || patches ? "次其他调用" : "次工具调用", "tool call");
+  for (const [status, label] of [
+    ["running", "运行中"],
+    ["failed", "失败"],
+    ["canceled", "已取消"],
+  ] as const) {
+    const count = calls.filter((e) => e.status === status).length;
+    if (count) parts.push(count + " " + (zh ? "项" + label : status));
+  }
+  return parts.join(" · ");
+}
+
+function ToolGroup({ calls, colors }: { calls: Entry[]; colors: Palette }) {
+  const [expanded, setExpanded] = useState(false);
+  const c = useStudioCopy();
+  const size = usePaneSize();
+  const muted = { fontSize: size.caption, color: colors.foregroundMuted };
+  return (
+    <View style={{ gap: ui.xs }}>
+      <Action
+        dense
+        colors={colors}
+        expanded={expanded}
+        icon={expanded ? "ChevronDown" : "ChevronRight"}
+        label={toolSummary(calls, c.zh)}
+        onPress={() => setExpanded((value) => !value)}
+      />
+      {expanded
+        ? calls.map((e, i) => (
+            <View key={i} style={[row, { gap: size.gap, paddingLeft: size.pad, paddingVertical: ui.xs }]}>
+              <Icon name="Wrench" size={size.icon} color={colors.foregroundMuted} />
+              <Text
+                selectable
+                style={{ fontSize: size.body, lineHeight: size.line, color: colors.foreground, flex: 1 }}
+              >
+                {e.text}
+              </Text>
+              {e.status === "completed" ? (
+                <Icon name="CircleCheck" size={size.icon} color={colors.accent} />
+              ) : null}
+              <Text style={muted}>{c.label(e.status ?? "")}</Text>
+              <Text style={muted}>{clock(e.at)}</Text>
+            </View>
+          ))
+        : null}
+    </View>
+  );
+}
+
 export function WorkerConversation({
   fill,
   task,
@@ -204,13 +283,6 @@ export function WorkerConversation({
   const ink = { fontSize: size.body, lineHeight: size.line, color: colors.foreground };
   const role = task.kind === "run" ? (c.zh ? "开发助手" : "Developer") : task.owner;
   const events = log?.entries ?? [];
-  const clock = (s: string) =>
-    new Date(s).toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    });
   return (
     <>
       <PaneHeading colors={colors} title={task.title} icon="Radio">
@@ -266,17 +338,9 @@ export function WorkerConversation({
         {log?.truncated ? (
           <Text style={muted}>{c.zh ? "仅显示最近的执行记录" : "Showing recent entries"}</Text>
         ) : null}
-        {events.map((e, i) =>
-          e.kind === "tool" ? (
-            <View key={i} style={[row, { gap: size.gap, paddingVertical: ui.xs }]}>
-              <Icon name="Wrench" size={size.icon} color={colors.foregroundMuted} />
-              <Text style={{ ...ink, flex: 1 }}>{e.text}</Text>
-              {e.status === "completed" ? (
-                <Icon name="CircleCheck" size={size.icon} color={colors.accent} />
-              ) : null}
-              <Text style={muted}>{c.label(e.status ?? "")}</Text>
-              <Text style={muted}>{clock(e.at)}</Text>
-            </View>
+        {groupActivity(events).map((e, i) =>
+          e.kind === "tools" ? (
+            <ToolGroup key={task.id + ":" + i + ":" + e.calls[0]!.at} calls={e.calls} colors={colors} />
           ) : (
             <View key={i} style={{ gap: ui.xs }}>
               <View style={row}>

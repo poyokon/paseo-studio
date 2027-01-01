@@ -1,3 +1,4 @@
+import { WorkerConversation } from "./worker-conversation";
 import { act, createElement as h, type ReactElement } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -294,4 +295,84 @@ it("only opens current thread tasks and keeps progress visible when the selected
   expect(tree.root.findByType(TaskInspector).props.selected.stage).toBe("failed");
   act(() => tree.root.findByType(TaskInspector).props.onClose());
   expect(tree.root.findAllByType(TaskInspector)).toHaveLength(0);
+});
+
+it("folds even a single tool, keeps replies in order and isolates disclosures across groups and workers", async () => {
+  const at = task.startedAt;
+  const log = {
+    entries: [
+      { kind: "assistant", text: "Before", at },
+      { kind: "tool", text: "shell", status: "completed", at },
+      { kind: "tool", text: "apply_patch", status: "failed", at },
+      { kind: "assistant", text: "Between", at },
+      { kind: "tool", text: "read_file", status: "running", at },
+      { kind: "assistant", text: "After", at },
+    ],
+  };
+  host.read.mockResolvedValue(log);
+  const worker = (id: string) =>
+    h(WorkerConversation, {
+      key: id,
+      task: { ...task, id },
+      spaceId: "space",
+      colors,
+      onDetail: vi.fn(),
+      onBack: vi.fn(),
+    });
+  await render(worker("one"));
+  const shown = (children: string) => tree.root.findAllByProps({ children }).length;
+  const commandGroup = "1 条命令 · 1 次补丁操作 · 1 项失败";
+  const readGroup = "1 次工具调用 · 1 项运行中";
+  expect(
+    tree.root
+      .findAllByType(Action)
+      .filter((a) => a.props.expanded === false)
+      .map((a) => a.props.label),
+  ).toEqual([commandGroup, readGroup]);
+  for (const name of ["shell", "apply_patch", "read_file"]) expect(shown(name)).toBe(0);
+  for (const text of ["Before", "Between", "After"]) expect(shown(text)).toBe(1);
+  act(() => action(commandGroup).onPress());
+  expect(action(commandGroup).expanded).toBe(true);
+  expect(shown("shell")).toBe(1);
+  expect(shown("apply_patch")).toBe(1);
+  expect(shown("read_file")).toBe(0);
+  act(() => action(readGroup).onPress());
+  act(() => action(commandGroup).onPress());
+  expect(shown("read_file")).toBe(1);
+  expect(shown("shell")).toBe(0);
+  await act(async () => tree.update(worker("two")));
+  expect(shown("read_file")).toBe(0);
+  host.locale = "en";
+  await act(async () => tree.update(worker("two")));
+  expect(action("1 command · 1 patch operation · 1 failed").expanded).toBe(false);
+});
+
+it("updates a folded group on refresh without hiding failures or resetting a user's expansion", async () => {
+  vi.useFakeTimers();
+  try {
+    const call = { kind: "tool", text: "shell", at: task.startedAt };
+    host.read.mockResolvedValueOnce({ entries: [{ ...call, status: "running" }] }).mockResolvedValue({
+      entries: [
+        { ...call, status: "completed" },
+        { ...call, status: "canceled" },
+      ],
+    });
+    await render(
+      h(WorkerConversation, {
+        task: { ...task, stage: "running" },
+        spaceId: "space",
+        colors,
+        onBack: vi.fn(),
+        onDetail: vi.fn(),
+      }),
+    );
+    act(() => action("1 条命令 · 1 项运行中").onPress());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(action("2 条命令 · 1 项已取消").expanded).toBe(true);
+    expect(tree.root.findAllByProps({ children: "shell" })).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
