@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { STUDIO_PLUGIN_ID, type StudioStatus } from "../../shared/studio";
 import { StudioDatabase } from "../db/client";
+import { assertSpaceOperational } from "../spaces/service";
 
 export interface SubmitStudioJobInput {
   spaceId: string;
@@ -60,7 +61,7 @@ export class StudioRuntime {
    * Fast-returning idempotent job submission (never holds RPC open for long execution).
    */
   public submitJob(input: SubmitStudioJobInput): SubmitStudioJobResult {
-    this.studioDb.assertSpaceWriteAuthority(input.spaceId);
+    assertSpaceOperational(this.studioDb, input.spaceId);
 
     return this.studioDb.transaction(() => {
       const existing = this.studioDb.db

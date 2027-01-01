@@ -68,6 +68,368 @@ export const submitStudioJob = defineRpc({
   }),
 });
 
+export const spaceSummarySchema = z.object({
+  id: z.string().min(1),
+  slug: z.string().min(1),
+  name: z.string().min(1),
+  authorityHostId: z.string().min(1),
+  isolationMode: spaceIsolationModeSchema,
+  defaultProfile: pipelineProfileSchema,
+  paused: z.boolean(),
+  faultCount: z.number().int().nonnegative(),
+});
+export type SpaceSummary = z.infer<typeof spaceSummarySchema>;
+
+export const botSummarySchema = z.object({
+  id: z.string().min(1),
+  spaceId: z.string().min(1),
+  name: z.string().min(1),
+  kind: z.enum(["orchestrator", "specialist"]),
+  roleTemplateId: z.string().min(1),
+  provider: z.string().min(1),
+  model: z.string().min(1),
+  thinkingOptionId: z.string().min(1),
+  hidden: z.boolean(),
+});
+export type BotSummary = z.infer<typeof botSummarySchema>;
+
+export const listSpacesRpc = defineRpc({
+  name: "studio.spaces.list",
+  input: z.object({}).default({}),
+  output: z.object({
+    spaces: z.array(spaceSummarySchema),
+  }),
+});
+
+export const safeIdentifierSchema = z
+  .string()
+  .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/, "Identifier must use alphanumeric, '-' or '_' characters");
+
+export const createSpaceRpc = defineRpc({
+  name: "studio.spaces.create",
+  input: z.object({
+    id: safeIdentifierSchema,
+    slug: z.string().min(1),
+    name: z.string().min(1),
+    isolationMode: spaceIsolationModeSchema.default("logical"),
+    defaultProfile: pipelineProfileSchema.default("solo_autonomous"),
+  }),
+  output: spaceSummarySchema,
+});
+
+export const listSpaceBotsRpc = defineRpc({
+  name: "studio.bots.list",
+  input: z.object({
+    spaceId: z.string().min(1),
+    includeHidden: z.boolean().default(false),
+  }),
+  output: z.object({
+    bots: z.array(botSummarySchema),
+  }),
+});
+
+export const createSpaceBotRpc = defineRpc({
+  name: "studio.bots.create",
+  input: z.object({
+    id: z.string().min(1),
+    spaceId: z.string().min(1),
+    name: z.string().min(1),
+    roleTemplateId: z.string().min(1),
+  }),
+  output: botSummarySchema,
+});
+
+export const decisionInboxSummarySchema = z.object({
+  briefId: z.string().min(1),
+  spaceId: z.string().min(1),
+  projectTitle: z.string(),
+  milestoneTitle: z.string(),
+  executionBaselineRevisionId: z.string(),
+  candidateManifestHash: z.string(),
+  recommendedVerdict: decisionVerdictSchema,
+  passedArtifacts: z.number().int().nonnegative(),
+  failedArtifacts: z.number().int().nonnegative(),
+  unverifiedArtifacts: z.number().int().nonnegative(),
+  totalDurationMs: z.number().int().nonnegative(),
+  previewFresh: z.boolean(),
+});
+export type DecisionInboxSummary = z.infer<typeof decisionInboxSummarySchema>;
+
+export const listPendingBriefsRpc = defineRpc({
+  name: "studio.briefs.pending",
+  input: z.object({
+    spaceId: z.string().optional(),
+  }).default({}),
+  output: z.object({
+    items: z.array(decisionInboxSummarySchema),
+  }),
+});
+
+export const approveBriefRpc = defineRpc({
+  name: "studio.briefs.approve",
+  input: z.object({
+    spaceId: z.string().min(1),
+    briefId: z.string().min(1),
+    expectedBaselineRevisionId: z.string().min(1),
+    expectedPreviewManifestHash: z.string().min(1),
+    verdict: decisionVerdictSchema,
+    decidedBy: z.string().min(1),
+    note: z.string().optional(),
+  }),
+  output: z.object({
+    approved: z.boolean(),
+    reason: z.string(),
+  }),
+});
+
+export const readSpaceOverviewRpc = defineRpc({
+  name: "studio.space.overview",
+  input: z.object({
+    spaceId: z.string().min(1),
+  }),
+  output: z.object({
+    projectId: z.string().nullable(),
+    projectTitle: z.string(),
+    latestRevisionId: z.string().nullable(),
+    executionBaselineRevisionId: z.string().nullable(),
+    milestones: z.array(
+      z.object({
+        id: z.string(),
+        seq: z.number().int(),
+        title: z.string(),
+        status: z.string(),
+        previewManifestHash: z.string().nullable(),
+      }),
+    ),
+    documents: z.array(
+      z.object({
+        id: z.string(),
+        kind: z.string(),
+        version: z.number().int(),
+        status: z.string(),
+        contentPreview: z.string(),
+      }),
+    ),
+    repoBindings: z.array(
+      z.object({
+        id: z.string(),
+        repoSlug: z.string(),
+        localPath: z.string(),
+        defaultBranch: z.string(),
+        deliveryAdapter: z.string(),
+      }),
+    ),
+    todos: z.array(
+      z.object({
+        id: z.string(),
+        title: z.string(),
+        status: z.string(),
+      }),
+    ),
+    pendingDraftProposalCount: z.number().int().nonnegative(),
+    openAlertCount: z.number().int().nonnegative(),
+    activeWorktreeCount: z.number().int().nonnegative(),
+  }),
+});
+
+export const toggleSpacePausedRpc = defineRpc({
+  name: "studio.spaces.set_paused",
+  input: z.object({
+    spaceId: z.string().min(1),
+    paused: z.boolean(),
+  }),
+  output: spaceSummarySchema,
+});
+
+export const createProjectRpc = defineRpc({
+  name: "studio.projects.create",
+  input: z.object({
+    id: z.string().min(1),
+    spaceId: z.string().min(1),
+    title: z.string().min(1),
+    mode: z.enum(["project", "fast_hotfix"]).default("project"),
+  }),
+  output: z.object({
+    id: z.string(),
+    spaceId: z.string(),
+    title: z.string(),
+    phase: z.string(),
+  }),
+});
+
+export const saveDraftDocRpc = defineRpc({
+  name: "studio.docs.save_draft",
+  input: z.object({
+    id: z.string().min(1),
+    spaceId: z.string().min(1),
+    projectId: z.string().min(1),
+    kind: z.enum(["overview", "architecture", "adr", "lint_contract", "acceptance"]),
+    content: z.string().min(1),
+  }),
+  output: z.object({
+    id: z.string(),
+    version: z.number().int(),
+    status: z.string(),
+    contentHash: z.string(),
+  }),
+});
+
+export const freezeRevisionRpc = defineRpc({
+  name: "studio.revisions.freeze",
+  input: z.object({
+    revisionId: z.string().min(1),
+    spaceId: z.string().min(1),
+    projectId: z.string().min(1),
+    revisionKind: revisionKindSchema,
+    milestoneTitle: z.string().min(1).default("Milestone 1"),
+    issueTitle: z.string().min(1).default("Core Deliverable"),
+    frozenBy: z.string().min(1).default("studio-operator"),
+  }),
+  output: z.object({
+    revisionId: z.string(),
+    revisionSeq: z.number().int(),
+    executionBaselineChanged: z.boolean(),
+  }),
+});
+
+export const createSpaceTodoRpc = defineRpc({
+  name: "studio.todos.create",
+  input: z.object({
+    id: z.string().min(1),
+    spaceId: z.string().min(1),
+    title: z.string().min(1),
+  }),
+  output: z.object({
+    id: z.string(),
+    title: z.string(),
+    status: z.string(),
+  }),
+});
+
+export const grantDeliveryAuthorizationRpc = defineRpc({
+  name: "studio.auth.grant_delivery",
+  input: z.object({
+    spaceId: z.string().min(1),
+    projectId: z.string().min(1),
+    principalId: z.string().min(1),
+    ttlMinutes: z.number().int().min(1).max(60).default(10),
+  }),
+  output: z.object({
+    grantId: z.string(),
+    expiresAt: z.string(),
+  }),
+});
+
+export const bindProjectRepoRpc = defineRpc({
+  name: "studio.projects.bind_repo",
+  input: z.object({
+    id: z.string().min(1).default("repo-primary"),
+    spaceId: z.string().min(1),
+    projectId: z.string().min(1),
+    repoSlug: z.string().min(1),
+    localPath: z.string().min(1),
+    defaultBranch: z.string().min(1).default("main"),
+    deliveryAdapter: z.enum(["direct_merge", "github_pr", "gitea_pr"]).default("direct_merge"),
+  }),
+  output: z.object({
+    id: z.string(),
+    repoSlug: z.string(),
+    localPath: z.string(),
+    defaultBranch: z.string(),
+  }),
+});
+
+export const realRunSnapshotSchema = z.object({
+  runId: z.string(),
+  spaceId: z.string(),
+  projectId: z.string(),
+  milestoneId: z.string(),
+  repoBindingId: z.string(),
+  worktreeId: z.string(),
+  worktreePath: z.string(),
+  branchName: z.string(),
+  baseSha: z.string(),
+  candidateSha: z.string().nullable(),
+  candidateManifestHash: z.string().nullable(),
+  fencingToken: z.number().int(),
+  agentId: z.string().nullable(),
+  provider: z.string(),
+  stage: z.enum([
+    "worktree",
+    "coding",
+    "verifying",
+    "preview",
+    "awaiting_decision",
+    "delivered",
+    "failed",
+  ]),
+  status: z.enum(["running", "completed", "failed"]),
+  changedFiles: z.array(z.string()),
+  previewUrl: z.string().nullable(),
+  previewPort: z.number().int().nullable(),
+  briefId: z.string().nullable(),
+  passedArtifacts: z.number().int().nonnegative(),
+  failedArtifacts: z.number().int().nonnegative(),
+  error: z.string().nullable(),
+  startedAt: z.string(),
+  updatedAt: z.string(),
+});
+export type RealRunSnapshotDto = z.infer<typeof realRunSnapshotSchema>;
+
+export const dispatchRealMilestoneRpc = defineRpc({
+  name: "studio.execution.dispatch_real",
+  input: z.object({
+    spaceId: safeIdentifierSchema,
+    projectId: z.string().min(1),
+    milestoneId: z.string().min(1),
+    authorityUserId: z.string().min(1).default("studio-operator"),
+    provider: z.string().min(1).default("codex/gpt-6-luna"),
+    modeId: z.string().optional(),
+    thinkingOptionId: z.string().optional(),
+    taskPrompt: z.string().optional(),
+    agentTimeoutMs: z.number().int().positive().optional(),
+  }),
+  output: realRunSnapshotSchema,
+});
+
+export const readRealRunRpc = defineRpc({
+  name: "studio.execution.read_run",
+  input: z.object({
+    spaceId: z.string().min(1),
+    runId: z.string().min(1),
+  }),
+  output: z.object({
+    run: realRunSnapshotSchema.nullable(),
+  }),
+});
+
+export const listRealRunsRpc = defineRpc({
+  name: "studio.execution.list_runs",
+  input: z.object({
+    spaceId: z.string().min(1),
+  }),
+  output: z.object({
+    runs: z.array(realRunSnapshotSchema),
+  }),
+});
+
+export const shipApprovedMergeRpc = defineRpc({
+  name: "studio.delivery.ship_merge",
+  input: z.object({
+    spaceId: z.string().min(1),
+    runId: z.string().min(1),
+    principalId: z.string().min(1).default("studio-operator"),
+  }),
+  output: z.object({
+    delivered: z.boolean(),
+    reason: z.string(),
+    mergedCommitSha: z.string().nullable(),
+    worktreeCleaned: z.boolean(),
+    cleanupWarning: z.string().nullable(),
+    agentArchived: z.boolean(),
+  }),
+});
+
 /**
  * Computes a deterministic SHA-256 hash over an ordered multi-repo manifest.
  * Any commit change in any bound repository produces a distinct hash.

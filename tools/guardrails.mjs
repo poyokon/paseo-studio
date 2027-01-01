@@ -16,15 +16,41 @@ const DISALLOWED_BINARY_EXTENSIONS = new Set([
 
 const CORE_TENANT_TABLES = [
   "authorization_grants",
+  "space_policies",
+  "bot_identities",
+  "bot_memories",
+  "bot_threads",
+  "bot_messages",
+  "project_handoffs",
+  "bot_delegations",
+  "bot_routines",
+  "sod_action_ledger",
+  "tool_approval_audit",
   "projects",
+  "project_repo_bindings",
   "project_documents",
+  "project_doc_draft_proposals",
   "project_revisions",
+  "project_cross_checks",
   "milestones",
   "issues",
   "execution_runs",
   "verification_artifacts",
   "decision_briefs",
   "studio_jobs",
+  "observability_events",
+  "studio_schedules",
+  "workspace_worktrees",
+  "real_execution_state",
+];
+
+const SPACE_SCOPE_TABLES = [
+  "studio_todos",
+  "prompt_bookmarks",
+  "session_outlines",
+  "token_ledger",
+  "design_assets",
+  "insight_analyses",
 ];
 
 // Patterns constructed dynamically so this file stays clean under its own scanner.
@@ -94,10 +120,12 @@ function extractImports(content) {
 function extractSqlStrings(content) {
   const snippets = [];
   const templateRe = /`([^`]*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^`]*)`/gi;
-  const quoteRe = /["']([^"'\n]*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^"'\n]*)["']/gi;
+  const doubleQuoteRe = /"([^"\n]*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^"\n]*)"/gi;
+  const singleQuoteRe = /'([^'\n]*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^'\n]*)'/gi;
   let match;
   while ((match = templateRe.exec(content)) !== null) snippets.push(match[1]);
-  while ((match = quoteRe.exec(content)) !== null) snippets.push(match[1]);
+  while ((match = doubleQuoteRe.exec(content)) !== null) snippets.push(match[1]);
+  while ((match = singleQuoteRe.exec(content)) !== null) snippets.push(match[1]);
   return snippets;
 }
 
@@ -110,7 +138,8 @@ function resolveImportTopDir(importerRelPath, spec) {
 
 export function ruleSpaceBoundary(file) {
   const violations = [];
-  if (!file.relPath.startsWith("server/") || file.relPath === "server/db/migrations.ts" || file.relPath.endsWith(".test.ts")) {
+  const isServerSource = file.relPath.startsWith("server/") || file.relPath === "index.server.ts";
+  if (!isServerSource || file.relPath === "server/db/migrations.ts" || file.relPath.endsWith(".test.ts")) {
     return violations;
   }
   for (const sql of extractSqlStrings(file.content)) {
@@ -121,6 +150,16 @@ export function ruleSpaceBoundary(file) {
           rule: "space-boundary",
           file: file.relPath,
           message: `SQL touching tenant table '${table}' must explicitly reference 'space_id'`,
+        });
+      }
+    }
+    for (const table of SPACE_SCOPE_TABLES) {
+      const tableRe = new RegExp(`\\b(?:FROM|INTO|UPDATE|JOIN)\\s+${table}\\b`, "i");
+      if (tableRe.test(sql) && !/\bspace_scope\b/i.test(sql)) {
+        violations.push({
+          rule: "space-boundary",
+          file: file.relPath,
+          message: `SQL touching space-scoped table '${table}' must explicitly reference 'space_scope'`,
         });
       }
     }
@@ -231,8 +270,16 @@ export function ruleFailClosedAndNoSecrets(file) {
 
 export function ruleFrozenBaselineImmutability(file) {
   const violations = [];
-  const executionPaths = ["server/orchestration/", "server/qa/", "server/bots/"];
-  if (!executionPaths.some((prefix) => file.relPath.startsWith(prefix)) || file.relPath.endsWith(".test.ts")) {
+  const executionPaths = [
+    "server/orchestration/",
+    "server/qa/",
+    "server/bots/",
+    "server/delivery/",
+  ];
+  const inScope =
+    file.relPath === "index.server.ts" ||
+    executionPaths.some((prefix) => file.relPath.startsWith(prefix));
+  if (!inScope || file.relPath.endsWith(".test.ts")) {
     return violations;
   }
   for (const sql of extractSqlStrings(file.content)) {

@@ -79,6 +79,22 @@ describe("5 Hard Architectural Guardrails + Double-Sample Graduation Harness", (
     });
     expect(hits).toHaveLength(1);
     expect(hits[0]?.rule).toBe("frozen-baseline-immutability");
+
+    // Expanded coverage: index.server.ts and server/delivery/ are also protected, as are space_scope tables.
+    expect(
+      ruleFrozenBaselineImmutability({
+        relPath: "server/delivery/bad.ts",
+        content: 'const q = "UPDATE project_documents SET status = \'draft\' WHERE space_id = ?";',
+        isBinary: false,
+      }),
+    ).toHaveLength(1);
+    expect(
+      ruleSpaceBoundary({
+        relPath: "index.server.ts",
+        content: 'const q = "SELECT * FROM studio_todos WHERE id = ?";',
+        isBinary: false,
+      }),
+    ).toHaveLength(1);
   });
 
   it("Rule 5 (public-repo-hygiene): detects local paths, private LAN IPs, and disallowed binary files", () => {

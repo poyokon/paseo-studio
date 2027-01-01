@@ -134,8 +134,14 @@ export async function evaluateAuthorization(
     expires_at: string;
   }>;
 
+  const nowMs = Date.parse(nowIso);
+  if (Number.isNaN(nowMs)) {
+    return { allowed: false, reason: "INVALID_TIMESTAMP" };
+  }
+
   const matched = rows.find((row) => {
-    if (row.expires_at <= nowIso) return false;
+    const expiresMs = Date.parse(row.expires_at);
+    if (Number.isNaN(expiresMs) || expiresMs <= nowMs) return false;
     const actions = JSON.parse(row.actions_json) as string[];
     return actions.includes(input.action) || actions.includes("*");
   });
