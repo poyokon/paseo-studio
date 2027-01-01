@@ -1,3 +1,4 @@
+import { readThreadTasks } from "./thread-tasks";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -122,6 +123,7 @@ describe("PR #2 review regressions: fail-closed turns, stuck-running recovery, a
     });
     try {
       const { lead, arch } = setupSpace(studioDb);
+      const origin = runtime.createThread({spaceId:"sp-fc", botId:lead.id, title:"Delegation failure"});
 
       await expect(
         runtime.executeDelegation({} as PaseoApi, {
@@ -140,10 +142,14 @@ describe("PR #2 review regressions: fail-closed turns, stuck-running recovery, a
           spaceId: "sp-fc",
           fromBotId: lead.id,
           toBotId: arch.id,
+          parentThreadId: origin.threadId,
           title: "X",
           instructions: "Y",
         }),
       ).rejects.toThrow("DELEGATE_SPAWN_FAILED");
+      expect(readThreadTasks(studioDb, "sp-fc", origin.threadId)[0]).toMatchObject({
+        stage: "failed", error: "DELEGATE_SPAWN_FAILED", receipt: null,
+      });
       expect(listSpaceDelegations(studioDb, "sp-fc")[0]?.status).toBe("failed");
 
       // Simulate an orphaned running delegation left behind by a crash.
@@ -159,6 +165,7 @@ describe("PR #2 review regressions: fail-closed turns, stuck-running recovery, a
       const orphan = listSpaceDelegations(studioDb, "sp-fc").find((d) => d.id === "del-orphan");
       expect(orphan?.status).toBe("failed");
       expect(orphan?.receiptSummary).toBe("INTERRUPTED_BY_RESTART");
+      expect(readThreadTasks(studioDb, "sp-fc", origin.threadId)).toHaveLength(1);
     } finally {
       runtime.close();
       studioDb.close();

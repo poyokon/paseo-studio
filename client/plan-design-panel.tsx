@@ -1,9 +1,15 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
-import { readDraftProposalRpc, readPlanDocumentRpc, type BotThreadSummaryDto } from "../shared/studio";
+import {
+  readDraftProposalRpc,
+  readPlanDocumentRpc,
+  type BotSummary,
+  type BotThreadSummaryDto,
+} from "../shared/studio";
 import { useStudioCopy } from "./language";
 import { Action, PaneHeading } from "./ui/primitives";
+import { ThreadList, SectionTitle } from "./thread-list";
 import { Workspace } from "./ui/shell";
 import { type Palette, ui } from "./ui/tokens";
 
@@ -25,8 +31,6 @@ export interface PlanDesignProposalSummary {
 }
 
 export interface PlanDesignPanelProps {
-  projectTitle: string;
-  latestRevisionId: string | null;
   executionBaselineRevisionId: string | null;
   documents: readonly PlanDesignDocSummary[];
   draftProposals: readonly PlanDesignProposalSummary[];
@@ -38,6 +42,7 @@ export interface PlanDesignPanelProps {
   paused: boolean;
   spaceId: string;
   projectId: string;
+  bots: readonly BotSummary[];
   threads: readonly BotThreadSummaryDto[];
   selectedThreadId: string | null;
   onSelectThread: (id: string) => void;
@@ -58,8 +63,12 @@ function Reader({
   const { colors, spaceId, projectId, paused } = scope;
   const fetchProposal = useRpc(readDraftProposalRpc);
   const fetchDoc = useRpc(readPlanDocumentRpc);
-  const [detail, setDetail] = useState<{ content: string; hash: string }>();
-  const [error, setError] = useState<string>();
+  const [result, setResult] = useState<
+    | { zh: boolean; detail: { content: string; hash: string }; error?: never }
+    | { zh: boolean; error: string; detail?: never }
+  >();
+  const detail = result?.zh === c.zh ? result.detail : undefined;
+  const error = result?.zh === c.zh ? result.error : undefined;
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const propsSource =
@@ -75,10 +84,10 @@ function Reader({
       : fetchDoc({ spaceId, projectId, docId: docId!, version: version! });
     void request
       .then((data) => {
-        if (live) setDetail(data);
+        if (live) setResult({ zh: c.zh, detail: data });
       })
       .catch((e: unknown) => {
-        if (live) setError(c.error(e));
+        if (live) setResult({ zh: c.zh, error: c.error(e) });
       });
     return () => {
       live = false;
@@ -90,8 +99,10 @@ function Reader({
     lock.current = true;
     setBusy(true);
     if (!(await scope.onReviewProposal(proposal.id, decision, detail.hash))) {
-      setError(c.zh ? "处理未成功，请重新读取全文。" : "Review failed. Reload the full text.");
-      setDetail(undefined);
+      setResult({
+        zh: c.zh,
+        error: c.zh ? "处理未成功，请重新读取全文。" : "Review failed. Reload the full text.",
+      });
       setBusy(false);
       lock.current = false;
     }
@@ -154,41 +165,26 @@ function Reader({
 
 export function PlanDesignPanel(props: PlanDesignPanelProps) {
   const c = useStudioCopy();
-  const { projectTitle, colors, documents, threads, selectedThreadId, controls, chat, paused } = props;
+  const { colors, documents, threads, selectedThreadId, controls, chat, paused } = props;
   const [attempt, setAttempt] = useState(0);
-  const [selection, setSelection] = useState("chat");
-  const [expanded, setExpanded] = useState(false);
+  const [selection, select] = useState("chat");
   const pending = props.draftProposals.filter((p) => p.status === "pending");
   const proposal = pending.find((p) => "proposal:" + p.id === selection);
   const doc = documents.find((d) => "doc:" + d.id === selection);
   const settings = selection === "controls";
   const isChat = !proposal && !doc && !settings;
-  const active = threads.find((t) => t.threadId === selectedThreadId);
   const title = proposal
     ? c.label(proposal.docKind)
     : doc
       ? c.label(doc.kind)
       : settings
         ? c.planControls
-        : (active?.title ?? c.discussion);
+        : c.discussion;
   const detail = proposal
     ? c.label(proposal.status)
     : doc
       ? "v" + doc.version + " · " + c.label(doc.status)
-      : settings
-        ? ""
-        : active?.botName;
-  const select = (key: string) => {
-    setSelection(key);
-    setExpanded(false);
-  };
-  const group = {
-    color: colors.foregroundMuted,
-    fontSize: 12,
-    marginHorizontal: ui.md,
-    marginTop: ui.lg,
-    marginBottom: ui.xs,
-  };
+      : undefined;
   if (!props.projectId)
     return (
       <View>
@@ -196,73 +192,52 @@ export function PlanDesignPanel(props: PlanDesignPanelProps) {
         {controls}
       </View>
     );
-  const nav = (
-    <View>
-      <PaneHeading
-        title={projectTitle}
-        colors={colors}
-        detail={paused ? c.paused : (props.latestRevisionId ?? c.unfrozen)}
-      />
-      {props.compact ? (
-        <Action
-          colors={colors}
-          label={
-            expanded
-              ? c.zh
-                ? "收起目录"
-                : "Close outline"
-              : (c.zh ? "切换会话或文档" : "Browse project") + " · " + c.proposals + " " + pending.length
-          }
-          onPress={() => setExpanded(!expanded)}
-        />
-      ) : null}
-      {!props.compact || expanded ? (
-        <ScrollView
-          nestedScrollEnabled
-          style={{ maxHeight: props.compact ? 300 : 640 }}
-          contentContainerStyle={{ paddingHorizontal: ui.sm, paddingBottom: ui.sm }}
-        >
-          <Text style={group}>
-            {c.discussion} {threads.length}
-          </Text>
-          {threads.map((t) => (
-            <Action
-              key={t.threadId}
-              colors={colors}
-              label={t.title}
-              hint={t.botName + " · " + c.label(t.turnStatus)}
-              selected={isChat && selectedThreadId === t.threadId}
-              onPress={() => {
-                props.onSelectThread(t.threadId);
-                select("chat");
-              }}
-            />
-          ))}
-          {!threads.length ? (
-            <Action colors={colors} label={c.newThread} selected={isChat} onPress={() => select("chat")} />
-          ) : null}
-          <Text style={group}>
-            {c.proposals} {pending.length}
-          </Text>
+  const nav = (stacked: boolean) => (
+    <ThreadList
+      colors={colors}
+      bots={props.bots}
+      threads={threads}
+      compact={stacked}
+      selectedId={isChat ? selectedThreadId : null}
+      onSelect={(id) => {
+        props.onSelectThread(id);
+        select("chat");
+      }}
+      onShowChat={() => select("chat")}
+      paused={paused}
+    >
+      {(close) => (
+        <>
+          <SectionTitle colors={colors} icon="ClipboardCheck" title={c.proposals} count={pending.length} />
           {pending.map((p) => (
             <Action
               key={p.id}
               colors={colors}
-              label={c.label(p.docKind) + "  ·  " + c.label(p.source)}
+              icon="FilePenLine"
+              dense={!stacked}
+              label={c.label(p.docKind)}
+              trailing={c.label(p.source)}
               selected={proposal === p}
-              onPress={() => select("proposal:" + p.id)}
+              onPress={() => {
+                close();
+                select("proposal:" + p.id);
+              }}
             />
           ))}
-          <Text style={group}>
-            {c.documents} {documents.length}
-          </Text>
+          <SectionTitle colors={colors} icon="FolderOpen" title={c.documents} count={documents.length} />
           {documents.map((d) => (
             <Action
               key={d.id}
               colors={colors}
-              label={c.label(d.kind) + "  ·  v" + d.version}
+              icon="FileText"
+              dense={!stacked}
+              label={c.label(d.kind)}
+              trailing={"v" + d.version}
               selected={doc === d}
-              onPress={() => select("doc:" + d.id)}
+              onPress={() => {
+                close();
+                select("doc:" + d.id);
+              }}
             />
           ))}
           <View
@@ -275,21 +250,38 @@ export function PlanDesignPanel(props: PlanDesignPanelProps) {
           >
             <Action
               colors={colors}
+              icon="Settings2"
               label={c.planControls}
               selected={settings}
               hint={c.baseline + " · " + (props.executionBaselineRevisionId ?? c.unfrozen)}
-              onPress={() => select("controls")}
+              onPress={() => {
+                close();
+                select("controls");
+              }}
             />
           </View>
-        </ScrollView>
-      ) : null}
-    </View>
+        </>
+      )}
+    </ThreadList>
   );
   return (
     <Workspace navigation={nav} colors={colors} compact={props.compact}>
-      <PaneHeading colors={colors} title={title} detail={detail} />
+      {!isChat ? (
+        <PaneHeading
+          colors={colors}
+          icon={settings ? "Settings2" : proposal ? "ClipboardCheck" : "FileText"}
+          title={title}
+          detail={detail}
+        />
+      ) : null}
       <View style={{ display: isChat ? "flex" : "none", flexGrow: 1 }}>{chat}</View>
-      {settings ? paused ? <Text style={group}>{c.pausedReadOnly}</Text> : controls : null}
+      {settings ? (
+        paused ? (
+          <Text style={{ color: colors.foregroundMuted, padding: ui.lg }}>{c.pausedReadOnly}</Text>
+        ) : (
+          controls
+        )
+      ) : null}
       {proposal || doc ? (
         <Reader
           key={JSON.stringify([selection, doc?.version, attempt])}

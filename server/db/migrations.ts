@@ -679,6 +679,71 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
     up(db) { updateProposalSources(db, true); },
     down(db) { updateProposalSources(db, false); },
   },
+  {
+    version: 9,
+    name: "thread_tasks",
+    up(db) {
+      db.exec(`
+        CREATE TABLE thread_tasks (
+          space_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          delegation_id TEXT,
+          run_id TEXT,
+          steps_json TEXT NOT NULL,
+          CHECK ((delegation_id IS NULL) <> (run_id IS NULL)),
+          UNIQUE (space_id, delegation_id),
+          UNIQUE (space_id, run_id),
+          FOREIGN KEY (space_id, thread_id) REFERENCES bot_threads(space_id, id) ON DELETE CASCADE,
+          FOREIGN KEY (space_id, delegation_id) REFERENCES bot_delegations(space_id, id) ON DELETE CASCADE,
+          FOREIGN KEY (space_id, run_id) REFERENCES real_execution_state(space_id, run_id) ON DELETE CASCADE
+        );
+        CREATE INDEX tasks_by_thread ON thread_tasks(space_id, thread_id);
+        CREATE TRIGGER delegation_step AFTER UPDATE OF status ON bot_delegations
+        WHEN OLD.status <> NEW.status BEGIN
+          UPDATE thread_tasks SET steps_json = json_insert(steps_json, '$[#]',
+            json_object('stage', NEW.status, 'at', NEW.updated_at))
+          WHERE space_id = NEW.space_id AND delegation_id = NEW.id;
+        END;
+        CREATE TRIGGER execution_step AFTER UPDATE OF stage ON real_execution_state
+        WHEN OLD.stage <> NEW.stage BEGIN
+          UPDATE thread_tasks SET steps_json = json_insert(steps_json, '$[#]',
+            json_object('stage', NEW.stage, 'at', NEW.updated_at))
+          WHERE space_id = NEW.space_id AND run_id = NEW.run_id;
+        END;
+      `);
+    },
+    down(db) {
+      db.exec("DROP TRIGGER execution_step; DROP TRIGGER delegation_step; DROP TABLE thread_tasks;");
+    },
+  },
+  {
+    version: 10,
+    name: "conversation_usage_and_worker_history",
+    up(db) {
+      db.exec(`CREATE TABLE thread_sessions (
+        space_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        session_key TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        input_tokens INTEGER,
+        cached_tokens INTEGER,
+        output_tokens INTEGER,
+        activity_json TEXT,
+        PRIMARY KEY (space_id, thread_id, session_key),
+        FOREIGN KEY (space_id, thread_id) REFERENCES bot_threads(space_id, id) ON DELETE CASCADE
+      )`);
+    },
+    down(db) { db.exec("DROP TABLE thread_sessions"); },
+  },
+  {
+    version: 11,
+    name: "distinguish_call_from_session_usage",
+    up(db) {
+      // Older rows contain a last-call snapshot. Retain it for inspection only.
+      db.exec("ALTER TABLE thread_sessions ADD COLUMN is_cumulative INTEGER NOT NULL DEFAULT 0 CHECK(is_cumulative IN (0,1))");
+    },
+    down(db) { db.exec("ALTER TABLE thread_sessions DROP COLUMN is_cumulative"); },
+  },
 ];
 
 // SQLite cannot alter a CHECK constraint in place. Preserve ids, content,

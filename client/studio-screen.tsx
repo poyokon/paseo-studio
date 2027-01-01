@@ -4,14 +4,17 @@ import {
   type PluginSidebarItemProps,
   useRpc,
 } from "@getpaseo/plugin/client";
-import { SidebarRow } from "@getpaseo/plugin/client/ui";
+import { Icon, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useStudioCopy, type StudioCopy } from "./language";
+import { PaneSize, paneSize } from "./ui/pane-size";
 import { useReducer, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
   approveBriefRpc,
   bindProjectRepoRpc,
   type BotMessageViewDto,
+  type ThreadTask,
+  type SessionUsage,
   type BotSummary,
   type BotThreadSummaryDto,
   createBotThreadRpc,
@@ -103,6 +106,15 @@ interface SpaceOverviewState {
   activeWorktreeCount: number;
 }
 
+const surfaceIcons: Record<StudioSurfaceId, string> = {
+  control_tower: "LayoutGrid",
+  bot_chat: "MessagesSquare",
+  plan_design: "NotebookPen",
+  execution: "Play",
+  decision_inbox: "Inbox",
+  governance: "Settings2",
+};
+
 const SURFACES: readonly StudioSurfaceId[] = [
   "control_tower",
   "bot_chat",
@@ -168,6 +180,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const fetchDelegations = useRpc(listDelegationsRpc);
   const callReviewProposal = useRpc(reviewDraftProposalRpc);
 
+  const [chatBounds, setChatBounds] = useState({width:0,height:0});
   const [setup, setSetup] = useState<"space" | "bot" | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [activeSurface, setActiveSurface] = useState<StudioSurfaceId>("control_tower");
@@ -181,6 +194,8 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const [threads, setThreads] = useState<BotThreadSummaryDto[]>([]);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [activeThreadDetail, setActiveThreadDetail] = useState<BotThreadSummaryDto | null>(null);
+  const [usage, setUsage] = useState<SessionUsage>();
+  const [threadTasks, setThreadTasks] = useState<ThreadTask[]>([]);
   const [threadMessages, setThreadMessages] = useState<BotMessageViewDto[]>([]);
   const [delegations, setDelegations] = useState<
     Array<{
@@ -227,6 +242,8 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
           if (seq !== threadReqSeqRef.current) return;
           setActiveThreadDetail(res.thread);
           setThreadMessages(res.messages);
+          setThreadTasks(res.tasks);
+          setUsage(res.usage);
         })
         .catch((error: unknown) => {
           if (seq !== threadReqSeqRef.current) return;
@@ -348,10 +365,13 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     setSelectedThreadId(null);
     setActiveThreadDetail(null);
     setThreadMessages([]);
+    setThreadTasks([]);
+    setUsage(undefined);
     setSelectedSpaceId(spaceId);
   }, [selectedSpaceId]);
 
   const hasActiveAsyncWork =
+    (visibleActiveThread && threadTasks.some((t) => ["running", "queued", "worktree", "coding", "verifying", "preview"].includes(t.stage))) ||
     visibleRealRuns.some((r) => r.status === "running") ||
     visibleThreads.some((t) => t.turnStatus === "running") ||
     visibleDelegations.some((d) => d.status === "running");
@@ -573,28 +593,33 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     [activeSpace, callHandoffThread, refreshSpace, refreshThread],
   );
 
-  const handleDelegateTask = useCallback(
-    (fromBotId: string, toBotId: string, title: string, instructions: string) => {
-      if (!activeSpace) return;
-      void callDelegateTask({
+  async function handleDelegateTask(fromBotId: string, toBotId: string, title: string, instructions: string) {
+    const origin = visibleActiveThread;
+    if (!activeSpace || !origin || origin.botId !== fromBotId || activeSpace.paused) return false;
+    try {
+      await callDelegateTask({
         spaceId: activeSpace.id,
         fromBotId,
         toBotId,
-        projectId: visibleOverview?.projectId ?? null,
-        parentThreadId: selectedThreadId,
+        projectId: origin.projectId,
+        parentThreadId: origin.threadId,
         title,
         instructions,
-      })
-        .then((res) => {
-          setFeedback((c) => `${c.delegations} · ${res.delegationId} (${c.label(res.status)})`);
-          return refreshSpace(activeSpace.id);
-        })
-        .catch((error: unknown) => {
-          setFeedback((lang) => lang.error(error));
-        });
-    },
-    [activeSpace, callDelegateTask, refreshSpace, selectedThreadId, visibleOverview],
-  );
+      });
+      return true;
+    } catch (error) {
+      if (currentSpace.current === origin.spaceId && currentThread.current === origin.threadId)
+        setFeedback((lang) => lang.error(error));
+      return false;
+    } finally {
+      await Promise.all([
+        refreshSpace(origin.spaceId),
+        currentThread.current === origin.threadId
+          ? refreshThread(origin.spaceId, origin.threadId)
+          : undefined,
+      ]);
+    }
+  }
 
   const handleReviewProposal = useCallback(
     async (proposalId: string, decision: "accept" | "reject", expectedContentHash: string) => {
@@ -700,12 +725,13 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       });
   }, [activeSpace, callBindRepo, refreshSpace, repoDefaultBranch, repoLocalPath, visibleOverview]);
 
-  const handleDispatchReal = useCallback(
-    (milestoneId: string) => {
-      if (!activeSpace || !visibleOverview?.projectId) return;
-      const normalizedMode = agentModeId.trim();
-      const normalizedThinking = agentThinkingId.trim();
-      void callDispatchReal({
+  async function handleDispatchReal(milestoneId: string, parentThreadId?: string) {
+    if (!activeSpace || activeSpace.paused || !visibleOverview?.projectId) return false;
+    const normalizedMode = agentModeId.trim();
+    const normalizedThinking = agentThinkingId.trim();
+    try {
+      const run = await callDispatchReal({
+        parentThreadId,
         spaceId: activeSpace.id,
         projectId: visibleOverview.projectId,
         milestoneId,
@@ -713,30 +739,27 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         provider: agentProvider.trim() || "codex/gpt-6-luna",
         ...(normalizedMode ? { modeId: normalizedMode } : {}),
         ...(normalizedThinking ? { thinkingOptionId: normalizedThinking } : {}),
-      })
-        .then((run) => {
-          setFeedback(
-            (c) => c.zh
-              ? `已派开发助手 ${run.agentId ?? c.pending} 到工作树分支 ${run.branchName}。`
-              : `Dispatched agent ${run.agentId ?? c.pending} in worktree branch ${run.branchName}.`,
-          );
-          return Promise.all([refreshGlobal(), refreshSpace(activeSpace.id)]);
-        })
-        .catch((error: unknown) => {
-          setFeedback((lang) => lang.error(error));
-        });
-    },
-    [
-      activeSpace,
-      agentModeId,
-      agentProvider,
-      agentThinkingId,
-      callDispatchReal,
-      refreshGlobal,
-      refreshSpace,
-      visibleOverview,
-    ],
-  );
+      });
+      if (!parentThreadId && activeSpace.id === currentSpace.current)
+        setFeedback((c) => (c.zh ? `已派发至分支 ${run.branchName}。` : `Dispatched to ${run.branchName}.`));
+      return true;
+    } catch (error) {
+      if (
+        activeSpace.id === currentSpace.current &&
+        (!parentThreadId || parentThreadId === currentThread.current)
+      )
+        setFeedback((lang) => lang.error(error));
+      return false;
+    } finally {
+      await Promise.all([
+        refreshGlobal(),
+        refreshSpace(activeSpace.id),
+        parentThreadId && currentThread.current === parentThreadId
+          ? refreshThread(activeSpace.id, parentThreadId)
+          : undefined,
+      ]);
+    }
+  }
 
   const handleShipMerge = useCallback(
     (runId: string) => {
@@ -755,13 +778,14 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
               return `${c.merged} ${sha} · ${cleanup}${res.cleanupWarning ? ` · ${c.warning}: ${c.error(res.cleanupWarning)}` : ""}`;
             },
           );
-          return Promise.all([refreshGlobal(), refreshSpace(activeSpace.id)]);
+          return Promise.all([refreshGlobal(), refreshSpace(activeSpace.id),
+            refreshThread(activeSpace.id, currentThread.current)]);
         })
         .catch((error: unknown) => {
           setFeedback((lang) => lang.error(error));
         });
     },
-    [activeSpace, callShipMerge, refreshGlobal, refreshSpace],
+    [activeSpace, callShipMerge, refreshGlobal, refreshSpace, refreshThread],
   );
 
   const handleDecide = useCallback(
@@ -844,16 +868,16 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         backgroundColor: theme.colors.surface0,
         padding: layout.compact ? ui.md : ui.lg,
       },
-      header: { marginBottom: ui.md, flexDirection: "row" as const, alignItems: "center" as const,
+      header: { marginBottom: ui.xs, flexDirection: "row" as const, alignItems: "center" as const,
         gap: ui.sm, minHeight: ui.target, flexWrap: "wrap" as const },
       switcher: { flexDirection: "row" as const, flexWrap: "wrap" as const,
-        alignSelf: "flex-start" as const, padding: ui.xs, backgroundColor: theme.colors.surface2,
+        alignSelf: layout.compact ? ("stretch" as const) : ("flex-start" as const), padding: ui.xs, backgroundColor: theme.colors.surface2,
         borderRadius: ui.large, gap: ui.xs, marginBottom: ui.lg, maxWidth: "100%" as const },
-      segment: { paddingHorizontal: ui.md, paddingVertical: ui.sm, minHeight: layout.compact ? ui.target : 36,
-        flexShrink: 1, justifyContent: "center" as const, borderRadius: ui.medium },
+      segment: { paddingHorizontal: ui.sm, paddingVertical: ui.xs, minHeight: ui.target,
+        flexShrink: 1, flexDirection: "row" as const, alignItems: "center" as const, gap: ui.xs, justifyContent: "center" as const, borderRadius: ui.medium },
       title: {
         color: theme.colors.foreground,
-        fontSize: 20,
+        fontSize: 16,
         fontWeight: "600" as const,
       },
       subtitle: {
@@ -947,17 +971,27 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   );
 
   return (
-    <ScrollView style={styles.root}>
+    <ScrollView
+      style={styles.root}
+      contentContainerStyle={activeSurface === "bot_chat" && !layout.compact
+        ? { flexGrow: 1, flexBasis: 0 } : undefined}
+    >
       <View style={styles.header}>
-        <Text accessibilityRole="header" style={styles.title}>Paseo Studio</Text>
-        {activeSpace && !layout.compact ? <Text style={[styles.tabLabel, { flexShrink: 1 }]}>
-          /　{activeSpace.name}　·　{label(activeSpace.paused ? "paused" : activeSpace.defaultProfile)}
-        </Text> : null}
+        <Icon name="FolderOpen" size={18} color={theme.colors.foregroundMuted} />
+        <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { flexShrink: 1 }]}>
+          {visibleOverview?.projectTitle || activeSpace?.name || "Paseo Studio"}
+        </Text>
+        {activeSpace && !layout.compact ? (
+          <Text style={styles.cardBody}>
+            {activeSpace.paused ? copy.paused : visibleOverview?.latestRevisionId ?? copy.unfrozen}
+          </Text>
+        ) : null}
         <Pressable accessibilityRole="button" accessibilityState={{ expanded: showDetails }}
           onPress={() => setShowDetails(!showDetails)}
           style={[styles.segment, { marginLeft: "auto", maxWidth: "56%" }]}>
-          <Text numberOfLines={1} style={styles.tabLabel}>{showDetails ? (zh ? "收起" : "Close") :
-            (layout.compact && activeSpace ? activeSpace.name : zh ? "空间与主机" : "Spaces & host") + "  ▾"}</Text>
+          <Icon name="Layers" size={15} color={theme.colors.foregroundMuted} />
+          <Text numberOfLines={1} style={[styles.tabLabel, { flexShrink: 1 }]}>{activeSpace?.name ?? (zh ? "空间与主机" : "Spaces & host")}</Text>
+          <Icon name={showDetails ? "ChevronUp" : "ChevronDown"} size={14} color={theme.colors.foregroundMuted} />
         </Pressable>
       </View>
       {showDetails || !status ? <View style={{ marginBottom: ui.md }}>
@@ -993,9 +1027,10 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
                 }
                 setActiveSurface(surface);
               }}
-              style={[styles.segment, isActive ? { backgroundColor: theme.colors.surface1 } : null]}
+              style={[styles.segment, layout.compact ? { flexBasis: "31%", flexGrow: 1, paddingHorizontal: ui.xs } : null, isActive ? { backgroundColor: theme.colors.surface1 } : null]}
             >
-              <Text style={[styles.tabLabel, isActive ? { fontWeight: "600" } : { color: theme.colors.foregroundMuted }]}>
+              <Icon name={surfaceIcons[surface]} size={15} color={isActive ? theme.colors.foreground : theme.colors.foregroundMuted} />
+              <Text style={[styles.tabLabel, { flexShrink: 1, textAlign: "center" }, isActive ? { fontWeight: "600" } : { color: theme.colors.foregroundMuted }]}>
                 {copy[surface]}
                 {badge}
               </Text>
@@ -1129,10 +1164,20 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       ) : null}
 
       {activeSurface === "bot_chat" && activeSpace ? (
-        <View>
+        <View
+          onLayout={({nativeEvent:{layout:{width,height}}}) => setChatBounds({width,height})}
+          style={layout.compact ? undefined : { flex: 1, minHeight: ui.minChatHeight }}
+        >
+          <PaneSize.Provider value={paneSize(chatBounds.width,chatBounds.height)}>
           <BotChatPanel
-            key={activeSpace.id}
-            compact={layout.compact}
+            key={JSON.stringify([activeSpace.id, selectedThreadId])}
+            tasks={visibleActiveThread ? threadTasks : []}
+            usage={visibleActiveThread ? usage : undefined}
+            provider={agentProvider.trim() || "codex/gpt-6-luna"}
+            milestones={visibleOverview?.executionBaselineRevisionId && visibleActiveThread?.projectId === visibleOverview.projectId
+              ? visibleOverview.milestones.filter((m) => m.status === "planned") : []}
+            onRun={handleDispatchReal}
+            compact={layout.compact || (chatBounds.width > 0 && chatBounds.width < ui.split)}
             paused={activeSpace.paused}
             title={`${copy.bot_chat} · ${activeSpace.name}`}
             bots={visibleBots}
@@ -1148,19 +1193,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             colors={chatPanelColors}
             fontSize={theme.fontSize}
           />
-          {visibleDelegations.length > 0 ? (
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>
-                {copy.delegations} ({visibleDelegations.length})
-              </Text>
-              {visibleDelegations.slice(0, 5).map((del) => (
-                <Text key={del.id} style={styles.cardBody}>
-                  • [{label(del.status)}] {del.title} ({del.fromBotId} → {del.toBotId})
-                  {del.receiptSummary ? `: ${del.receiptSummary.slice(0, 120)}` : ""}
-                </Text>
-              ))}
-            </View>
-          ) : null}
+          </PaneSize.Provider>
         </View>
       ) : null}
 
@@ -1174,11 +1207,10 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             spaceId={activeSpace?.id ?? ""}
             projectId={planProjectId ?? ""}
             paused={activeSpace?.paused ?? true}
+            bots={visibleBots}
             threads={planThreads}
             selectedThreadId={planSelectedThreadId}
             onSelectThread={setSelectedThreadId}
-            projectTitle={visibleOverview?.projectId ? visibleOverview.projectTitle : copy.newProject}
-            latestRevisionId={visibleOverview?.latestRevisionId ?? null}
             executionBaselineRevisionId={visibleOverview?.executionBaselineRevisionId ?? null}
             documents={visibleOverview?.documents ?? []}
             draftProposals={visibleOverview?.draftProposals ?? []}
@@ -1212,9 +1244,9 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             colors={chatPanelColors}
             controls={activeSpace && !activeSpace.paused ? (
             <View style={{ padding: ui.lg }}>
-              <Text style={styles.cardTitle}>{copy.planControls}</Text>
               {!visibleOverview?.projectId ? (
                 <View>
+                  <Text style={styles.cardTitle}>{copy.newProject}</Text>
                   <TextInput
                     value={newProjectTitle}
                     onChangeText={setNewProjectTitle}
@@ -1334,7 +1366,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
               </Text>
               <View style={styles.btnRow}>
                 <Pressable
-                  onPress={() => handleDispatchReal(ms.id)}
+                  onPress={() => void handleDispatchReal(ms.id)}
                   style={styles.primaryBtn}
                 >
                   <Text style={styles.primaryBtnText}>
@@ -1344,6 +1376,19 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
               </View>
             </View>
           ))}
+          {visibleDelegations.length > 0 ? (
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>
+                {copy.delegations} ({visibleDelegations.length})
+              </Text>
+              {visibleDelegations.slice(0, 5).map((del) => (
+                <Text key={del.id} style={styles.cardBody}>
+                  • [{label(del.status)}] {del.title} ({del.fromBotId} → {del.toBotId})
+                  {del.receiptSummary ? `: ${del.receiptSummary.slice(0, 120)}` : ""}
+                </Text>
+              ))}
+            </View>
+          ) : null}
           {visibleRealRuns.map((run) => (
             <View key={run.runId} style={styles.card}>
               <Text style={styles.cardTitle}>

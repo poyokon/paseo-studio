@@ -1,3 +1,6 @@
+import { createBotIdentity } from "../bots/identity";
+import { createBotThread } from "../bots/threads";
+import { readThreadTasks } from "../bots/thread-tasks";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -157,7 +160,14 @@ describe("StudioRealExecutor: hardened Git worktree, preview security, persisten
         frozenBy: "operator",
       });
 
+      const lead = createBotIdentity(studioDb, { id: "lead", spaceId: "space-real", name: "Lead", roleTemplateId: "orchestrator" });
+      const thread = createBotThread(studioDb, { id: "conversation", spaceId: "space-real", botId: lead.id, projectId: "proj-real", title: "Delivery" });
+      await expect(executor.dispatchMilestoneExecution({} as PaseoApi, {
+        spaceId: "space-real", projectId: "other", parentThreadId: thread.id,
+        milestoneId: "ms-real-1", authorityUserId: "operator", provider: "test",
+      })).rejects.toThrow("TASK_THREAD_MISMATCH");
       const initial = await executor.dispatchMilestoneExecution({} as PaseoApi, {
+        parentThreadId: thread.id,
         spaceId: "space-real",
         projectId: "proj-real",
         milestoneId: "ms-real-1",
@@ -173,6 +183,11 @@ describe("StudioRealExecutor: hardened Git worktree, preview security, persisten
       expect(finished.status).toBe("completed");
       expect(finished.stage).toBe("awaiting_decision");
       expect(finished.passedArtifacts).toBe(2);
+      const [task] = readThreadTasks(studioDb, thread.spaceId, thread.id);
+      expect(task).toMatchObject({ id: initial.runId, title: "Status Formatter", stage: "awaiting_decision",
+        previewUrl: finished.previewUrl, files: finished.changedFiles, commit: finished.candidateSha });
+      expect(task!.steps.map(s => s.stage)).toEqual(["worktree", "coding", "verifying", "preview", "awaiting_decision"]);
+      expect(task!.checks).toHaveLength(2);
       expect(finished.failedArtifacts).toBe(0);
       expect(finished.previewUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
 
@@ -471,8 +486,11 @@ describe("StudioRealExecutor: hardened Git worktree, preview security, persisten
           },
         },
       });
+      const bot = createBotIdentity(studioDb, { id: "lead", spaceId: "space-e", name: "Lead", roleTemplateId: "orchestrator" });
+      const parent = createBotThread(studioDb, { id: "origin", spaceId: "space-e", botId: bot.id, projectId: "proj-e", title: "Test" });
       await expect(
         failingSpawnExec.dispatchMilestoneExecution({} as PaseoApi, {
+          parentThreadId: parent.id,
           spaceId: "space-e",
           projectId: "proj-e",
           milestoneId: "ms-e-1",
@@ -480,6 +498,7 @@ describe("StudioRealExecutor: hardened Git worktree, preview security, persisten
           provider: "codex/gpt-6-luna",
         }),
       ).rejects.toThrow("SPAWN_FAILED");
+      expect(readThreadTasks(studioDb, "space-e", parent.id)[0]).toMatchObject({stage:"failed", error:"SPAWN_FAILED"});
       expect(git(["worktree", "list", "--porcelain"], repoDir).split("worktree ").length - 1).toBe(1);
       await failingSpawnExec.close();
 

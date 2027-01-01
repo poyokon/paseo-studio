@@ -1,3 +1,6 @@
+import { usePaneSize } from "./pane-size";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { type Palette, ui } from "./tokens";
 
@@ -8,7 +11,11 @@ export function Action({
   onPress,
   primary,
   selected,
+  expanded,
   disabled,
+  icon,
+  dense,
+  trailing,
 }: {
   colors: Palette;
   label: string;
@@ -16,52 +23,85 @@ export function Action({
   onPress: () => void;
   primary?: boolean;
   selected?: boolean;
+  expanded?: boolean;
   disabled?: boolean;
+  icon?: string;
+  dense?: boolean;
+  trailing?: string;
 }) {
+  const size = usePaneSize();
+  const ink = disabled ? colors.foregroundMuted : primary ? colors.accentForeground : colors.foreground;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ disabled, selected }}
+      accessibilityState={{ disabled, selected, expanded }}
+      aria-expanded={expanded}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => ({
-        paddingHorizontal: ui.md,
-        paddingVertical: ui.sm,
-        minHeight: ui.target,
-        justifyContent: "center",
+        paddingHorizontal: dense ? ui.sm : ui.md,
+        paddingVertical: dense ? ui.xs : ui.sm,
+        minHeight: size.target,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: ui.sm,
         flexShrink: 1,
         borderRadius: ui.medium,
         backgroundColor:
-          primary && !disabled
-            ? colors.accent
-            : selected || pressed || (primary && disabled)
-              ? colors.surface2
-              : undefined,
+          primary && !disabled ? colors.accent : primary || selected || pressed ? colors.surface2 : undefined,
       })}
     >
-      <Text
-        style={{
-          fontSize: 14,
-          fontWeight: selected || primary ? "600" : "400",
-          color: disabled ? colors.foregroundMuted : primary ? colors.accentForeground : colors.foreground,
-        }}
-      >
-        {label}
-      </Text>
-      {hint ? (
-        <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: ui.xs }}>{hint}</Text>
+      {icon ? (
+        <Icon
+          name={icon}
+          size={dense ? size.icon : size.icon + 1}
+          color={selected || icon === "CircleCheck" ? colors.accent : dense ? colors.foregroundMuted : ink}
+        />
+      ) : null}
+      <View style={{ flexShrink: 1, flexGrow: trailing ? 1 : 0, minWidth: 0 }}>
+        <Text
+          numberOfLines={dense && expanded === undefined ? 2 : undefined}
+          style={{
+            fontSize: expanded === undefined ? size.body : size.caption,
+            fontWeight: selected || primary ? "600" : "400",
+            color: expanded === undefined ? ink : colors.foregroundMuted,
+          }}
+        >
+          {label}
+        </Text>
+        {hint ? (
+          <Text style={{ color: colors.foregroundMuted, fontSize: size.caption, marginTop: ui.xs }}>
+            {hint}
+          </Text>
+        ) : null}
+      </View>
+      {trailing ? (
+        <Text style={{ fontSize: size.caption, color: colors.foregroundMuted }}>{trailing}</Text>
       ) : null}
     </Pressable>
   );
 }
 
-export function PaneHeading({ colors, title, detail }: { colors: Palette; title: string; detail?: string }) {
+export function PaneHeading({
+  colors,
+  title,
+  detail,
+  icon,
+  children,
+}: {
+  colors: Palette;
+  title: string;
+  detail?: string;
+  icon: string;
+  children?: ReactNode;
+}) {
+  const size = usePaneSize();
   return (
     <View
       style={{
-        minHeight: ui.header,
-        paddingHorizontal: ui.lg,
-        paddingVertical: ui.sm,
+        minHeight: size.header,
+        paddingHorizontal: ui.md,
+        paddingVertical: ui.xs,
         flexDirection: "row",
         alignItems: "center",
         gap: ui.sm,
@@ -69,18 +109,23 @@ export function PaneHeading({ colors, title, detail }: { colors: Palette; title:
         borderBottomColor: colors.border,
       }}
     >
+      <Icon name={icon} size={size.icon + 2} color={colors.foreground} />
       <Text
         accessibilityRole="header"
-        numberOfLines={1}
-        style={{ color: colors.foreground, fontSize: 16, flex: 1, fontWeight: "600" }}
+        numberOfLines={2}
+        style={{ color: colors.foreground, fontSize: size.title, flex: 1, fontWeight: "600" }}
       >
         {title}
       </Text>
       {detail ? (
-        <Text numberOfLines={1} style={{ maxWidth: "45%", color: colors.foregroundMuted, fontSize: 12 }}>
+        <Text
+          numberOfLines={1}
+          style={{ maxWidth: "36%", color: colors.foregroundMuted, fontSize: size.caption }}
+        >
           {detail}
         </Text>
       ) : null}
+      {children}
     </View>
   );
 }

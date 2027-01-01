@@ -1,3 +1,4 @@
+import { readThreadTasks } from "./thread-tasks";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -243,6 +244,14 @@ describe("StudioBotChatRuntime & Plan & Design Co-Creation Room", () => {
         }),
       ).rejects.toThrow(/CROSS_SPACE_OR_UNKNOWN_BOT_DELEGATION/);
 
+      const sibling = runtime.createThread({ spaceId: "sp-1", botId: lead.id, projectId: "proj-1", title: "Other" });
+      const origin = { spaceId: "sp-1", parentThreadId: thread.threadId, fromBotId: lead.id,
+        projectId: "proj-1", toBotId: arch.id, title: "Task", instructions: "Review" };
+      for (const override of [{ projectId: "other" }, { projectId: null }, { fromBotId: arch.id }]) {
+        await expect(runtime.executeDelegation({} as PaseoApi, { ...origin, ...override }))
+          .rejects.toThrow("TASK_THREAD_MISMATCH");
+      }
+      expect(listSpaceDelegations(studioDb, "sp-1")).toEqual([]);
       // Intra-space delegation completes and posts receipt to parent thread.
       const del = await runtime.executeDelegation({} as PaseoApi, {
         spaceId: "sp-1",
@@ -255,6 +264,12 @@ describe("StudioBotChatRuntime & Plan & Design Co-Creation Room", () => {
       });
       await runtime.waitForDelegation("sp-1", del.delegationId);
 
+      const tasks = readThreadTasks(studioDb, "sp-1", thread.threadId);
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]).toMatchObject({ id: del.delegationId, owner: "Architect", stage: "completed" });
+      expect(tasks[0]!.steps.map(s => s.stage)).toEqual(["queued", "running", "completed"]);
+      expect(readThreadTasks(studioDb, "sp-1", sibling.threadId)).toEqual([]);
+      expect(readThreadTasks(studioDb, "sp-2", thread.threadId)).toEqual([]);
       const delegations = listSpaceDelegations(studioDb, "sp-1");
       expect(delegations[0]?.status).toBe("completed");
       expect(delegations[0]?.receiptSummary).toContain("Verified architecture boundary");

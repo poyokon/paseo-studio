@@ -1,3 +1,4 @@
+import { observeHandle, waitWithHistory } from "./session-history";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -50,6 +51,9 @@ export interface BotMessageView {
 
 export interface BotChatSessionHandle {
   agentId: string;
+  cumulativeUsage?: ReturnType<typeof observeHandle>["cumulativeUsage"];
+  lastUsage?: ReturnType<typeof observeHandle>["lastUsage"];
+  readActivity?: ReturnType<typeof observeHandle>["readActivity"];
   waitForFinish: (timeoutMs?: number) => Promise<{
     status: string;
     lastMessage?: string | null;
@@ -112,6 +116,7 @@ async function defaultSpawnChatAgent(params: {
 
   return {
     agentId: handle.id,
+    ...observeHandle(handle),
     waitForFinish: async (timeoutMs?: number) => {
       const res = await handle.waitForFinish(timeoutMs ?? 180_000);
       return {
@@ -721,6 +726,7 @@ export class StudioBotChatRuntime {
 
     const activeSession = session;
     const bgTask = this.completeTurnInBackground({
+      userMessageId,
       spaceId: input.spaceId,
       threadId: input.threadId,
       botId: bot.id,
@@ -851,6 +857,7 @@ export class StudioBotChatRuntime {
   }
 
   private async completeTurnInBackground(params: {
+    userMessageId: string;
     spaceId: string;
     threadId: string;
     botId: string;
@@ -859,7 +866,10 @@ export class StudioBotChatRuntime {
     timeoutMs: number;
   }): Promise<void> {
     try {
-      const waitRes = await params.session.waitForFinish(params.timeoutMs);
+      const waitRes = await waitWithHistory(this.studioDb, params.session, params.timeoutMs, {
+        spaceId: params.spaceId, threadId: params.threadId, key: params.userMessageId,
+        worker: false, closed: () => this.closed,
+      });
       if (this.closed) return;
 
       // Re-verify Space operational status after async wait (fail-closed if paused mid-turn).
@@ -961,19 +971,11 @@ export class StudioBotChatRuntime {
     assertSpaceOperational(this.studioDb, input.spaceId);
     assertSafeSpaceId(input.spaceId);
 
-    if (input.parentThreadId) {
-      const parentThread = this.studioDb.db
-        .prepare("SELECT id FROM bot_threads WHERE space_id = ? AND id = ?")
-        .get(input.spaceId, input.parentThreadId) as { id: string } | undefined;
-      if (!parentThread) {
-        throw new Error(`PARENT_THREAD_NOT_IN_SPACE:${input.spaceId}:${input.parentThreadId}`);
-      }
-    }
-
     const reqId = input.requestId?.trim() || `delreq_${randomUUID().slice(0, 10)}`;
     const delegationId = `del_${randomUUID().slice(0, 10)}`;
     const dispatched = dispatchDelegation(this.studioDb, {
       id: delegationId,
+      parentThreadId: input.parentThreadId,
       spaceId: input.spaceId,
       fromBotId: input.fromBotId,
       toBotId: input.toBotId,
@@ -1057,7 +1059,9 @@ export class StudioBotChatRuntime {
     const taskKey = `del:${input.spaceId}:${dispatched.delegation.id}`;
     const bgTask = (async () => {
       try {
-        const res = await activeSession.waitForFinish(input.timeoutMs ?? 180_000);
+        const res = await waitWithHistory(this.studioDb, activeSession, input.timeoutMs ?? 180_000,
+          input.parentThreadId ? {spaceId: input.spaceId, threadId: input.parentThreadId,
+            key: dispatched.delegation.id, worker: true, closed: () => this.closed} : undefined);
         if (this.closed) return;
         assertSpaceOperational(this.studioDb, input.spaceId);
         if (!isTurnSuccessful(res)) {
@@ -1077,7 +1081,7 @@ export class StudioBotChatRuntime {
           });
           if (input.parentThreadId) {
             appendBotMessage(this.studioDb, {
-              id: `msg_${randomUUID().slice(0, 10)}`,
+              id: `receipt_${dispatched.delegation.id}`,
               spaceId: input.spaceId,
               threadId: input.parentThreadId,
               senderKind: "system",

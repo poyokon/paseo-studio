@@ -1,3 +1,4 @@
+import { assertTaskOrigin, linkTask } from "./thread-tasks";
 import { parseQuickChoicesCard, parseRichReplyCard } from "../../shared/cards";
 import type { StudioDatabase } from "../db/client";
 import { assertSpaceOperational } from "../spaces/service";
@@ -356,6 +357,7 @@ export function dispatchDelegation(
     projectId?: string | null;
     title: string;
     instructions: string;
+    parentThreadId?: string | null;
     requestId: string;
     nowIso?: string;
   },
@@ -372,6 +374,7 @@ export function dispatchDelegation(
   }
 
   return studioDb.transaction(() => {
+    assertTaskOrigin(studioDb, input);
     const existing = studioDb.db
       .prepare("SELECT * FROM bot_delegations WHERE space_id = ? AND request_id = ?")
       .get(input.spaceId, input.requestId) as unknown as RawDelegationRow | undefined;
@@ -400,6 +403,7 @@ export function dispatchDelegation(
         now,
       );
 
+    if (input.parentThreadId) linkTask(studioDb, input.spaceId, input.parentThreadId, { delegationId: input.id }, now);
     const row = studioDb.db
       .prepare("SELECT * FROM bot_delegations WHERE space_id = ? AND id = ?")
       .get(input.spaceId, input.id) as unknown as RawDelegationRow;
