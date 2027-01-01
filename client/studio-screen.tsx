@@ -21,7 +21,6 @@ import {
   type DecisionVerdict,
   delegateBotTaskRpc,
   dispatchRealMilestoneRpc,
-  exportDocToRepoRpc,
   freezeRevisionRpc,
   grantDeliveryAuthorizationRpc,
   handoffBotThreadRpc,
@@ -37,7 +36,6 @@ import {
   readStudioStatus,
   type RealRunSnapshotDto,
   reviewDraftProposalRpc,
-  runPreFreezeCrossCheckRpc,
   saveDraftDocRpc,
   sendBotChatMessageRpc,
   shipApprovedMergeRpc,
@@ -188,8 +186,6 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const callDelegateTask = useRpc(delegateBotTaskRpc);
   const fetchDelegations = useRpc(listDelegationsRpc);
   const callReviewProposal = useRpc(reviewDraftProposalRpc);
-  const callExportDoc = useRpc(exportDocToRepoRpc);
-  const callRunCrossCheck = useRpc(runPreFreezeCrossCheckRpc);
 
   const [activeSurface, setActiveSurface] = useState<StudioSurfaceId>("control_tower");
   const [status, setStatus] = useState<StudioStatus | null>(null);
@@ -320,9 +316,33 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const visibleThreads = activeSpace ? threads : [];
   const visibleDelegations = activeSpace ? delegations : [];
   const visibleActiveThread =
-    activeSpace && activeThreadDetail?.threadId === selectedThreadId ? activeThreadDetail : null;
-  const visibleThreadMessages =
-    activeSpace && activeThreadDetail?.threadId === selectedThreadId ? threadMessages : [];
+    activeSpace &&
+    activeThreadDetail?.threadId === selectedThreadId &&
+    activeThreadDetail?.spaceId === activeSpace.id
+      ? activeThreadDetail
+      : null;
+  const visibleThreadMessages = visibleActiveThread ? threadMessages : [];
+
+  // Plan & Design co-creation only binds threads of the current project so studio-doc proposals never get lost.
+  const planProjectId = visibleOverview?.projectId ?? null;
+  const planThreads = planProjectId
+    ? visibleThreads.filter((t) => t.projectId === planProjectId)
+    : [];
+  const planSelectedThreadId =
+    selectedThreadId && planThreads.some((t) => t.threadId === selectedThreadId)
+      ? selectedThreadId
+      : null;
+  const planActiveThread = planSelectedThreadId ? visibleActiveThread : null;
+  const planThreadMessages = planActiveThread ? visibleThreadMessages : [];
+
+  const handleSelectSpace = useCallback((spaceId: string) => {
+    // Reset thread-scoped state so the previous Space's conversation never flashes or gets re-fetched.
+    threadReqSeqRef.current += 1;
+    setSelectedThreadId(null);
+    setActiveThreadDetail(null);
+    setThreadMessages([]);
+    setSelectedSpaceId(spaceId);
+  }, []);
 
   const hasActiveAsyncWork =
     visibleRealRuns.some((r) => r.status === "running") ||
@@ -333,8 +353,9 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   useEffect(() => {
     if (!selectedSpaceId || !hasActiveAsyncWork) return;
     const timer = setInterval(() => {
+      // Never pass a preferred Space here: an in-flight poll must not pull the user back to an old Space.
       void Promise.all([
-        refreshGlobal(selectedSpaceId),
+        refreshGlobal(),
         refreshSpace(selectedSpaceId),
         selectedThreadId ? refreshThread(selectedSpaceId, selectedThreadId) : Promise.resolve(),
       ]);
@@ -499,11 +520,11 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   );
 
   const handleHandoffThread = useCallback(
-    (botId: string, newTitle: string, summary: string) => {
-      if (!activeSpace || !visibleOverview?.projectId) return;
+    (projectId: string, botId: string, newTitle: string, summary: string) => {
+      if (!activeSpace) return;
       void callHandoffThread({
         spaceId: activeSpace.id,
-        projectId: visibleOverview.projectId,
+        projectId,
         botId,
         newTitle,
         readonlyContextSummary: summary,
@@ -520,7 +541,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
           setFeedback(error instanceof Error ? error.message : String(error));
         });
     },
-    [activeSpace, callHandoffThread, refreshSpace, refreshThread, visibleOverview],
+    [activeSpace, callHandoffThread, refreshSpace, refreshThread],
   );
 
   const handleDelegateTask = useCallback(
@@ -568,55 +589,6 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         });
     },
     [activeSpace, callReviewProposal, refreshSpace, visibleOverview],
-  );
-
-  const handleRunCrossCheck = useCallback(() => {
-    if (!activeSpace || !visibleOverview?.projectId) return;
-    void callRunCrossCheck({
-      spaceId: activeSpace.id,
-      projectId: visibleOverview.projectId,
-      authorityUserId: "studio-operator",
-      targetOutcome: `Verify ${visibleOverview.projectTitle} specification before freeze`,
-    })
-      .then((res) => {
-        setFeedback(`Started dual-model pre-freeze cross-check ${res.checkId} (${res.status}).`);
-        return refreshSpace(activeSpace.id);
-      })
-      .catch((error: unknown) => {
-        setFeedback(error instanceof Error ? error.message : String(error));
-      });
-  }, [activeSpace, callRunCrossCheck, refreshSpace, visibleOverview]);
-
-  const handleExportDoc = useCallback(
-    (docId: string, docVersion: number, kind: string) => {
-      if (!activeSpace || !visibleOverview?.projectId) return;
-      const binding = visibleOverview.repoBindings[0];
-      if (!binding) {
-        setFeedback("Bind a Git repository first to export public docs.");
-        return;
-      }
-      void callExportDoc({
-        spaceId: activeSpace.id,
-        projectId: visibleOverview.projectId,
-        docId,
-        docVersion,
-        repoBindingId: binding.id,
-        targetRelativePath: `docs/${kind}.md`,
-        isPrivateSpec: false,
-      })
-        .then((res) => {
-          setFeedback(
-            res.exported
-              ? `Exported ${docId} v${docVersion} to ${res.targetPath}.`
-              : `Export skipped (${res.reason})${res.proposalId ? ` -> queued draft proposal ${res.proposalId}` : ""}.`,
-          );
-          return refreshSpace(activeSpace.id);
-        })
-        .catch((error: unknown) => {
-          setFeedback(error instanceof Error ? error.message : String(error));
-        });
-    },
-    [activeSpace, callExportDoc, refreshSpace, visibleOverview],
   );
 
   const handleFreezeRevision = useCallback(() => {
@@ -964,7 +936,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             return (
               <Pressable
                 key={space.id}
-                onPress={() => setSelectedSpaceId(space.id)}
+                onPress={() => handleSelectSpace(space.id)}
                 style={[styles.tab, selected ? styles.tabActive : null]}
               >
                 <Text style={styles.tabLabel}>
@@ -1055,11 +1027,10 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             selectedThreadId={selectedThreadId}
             messages={visibleThreadMessages}
             activeThread={visibleActiveThread}
-            projectId={visibleOverview?.projectId ?? null}
             onSelectThread={(threadId) => setSelectedThreadId(threadId)}
             onCreateThread={(botId, title) => handleCreateThread(botId, title, null)}
             onSendMessage={handleSendChatMessage}
-            onHandoffThread={visibleOverview?.projectId ? handleHandoffThread : undefined}
+            onHandoffThread={handleHandoffThread}
             onDelegateTask={handleDelegateTask}
             colors={chatPanelColors}
             fontSize={theme.fontSize}
@@ -1091,21 +1062,18 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             crossChecks={visibleOverview?.crossChecks ?? []}
             pendingDraftProposalCount={visibleOverview?.pendingDraftProposalCount ?? 0}
             onReviewProposal={handleReviewProposal}
-            onRunCrossCheck={visibleOverview?.projectId ? handleRunCrossCheck : undefined}
-            onExportDoc={visibleOverview?.repoBindings.length ? handleExportDoc : undefined}
             leftPaneChat={
-              activeSpace && visibleOverview?.projectId ? (
+              activeSpace && planProjectId ? (
                 <BotChatPanel
                   title="Co-Creation Discussion"
                   bots={visibleBots}
-                  threads={visibleThreads.filter((t) => t.projectId === visibleOverview.projectId)}
-                  selectedThreadId={selectedThreadId}
-                  messages={visibleThreadMessages}
-                  activeThread={visibleActiveThread}
-                  projectId={visibleOverview.projectId}
+                  threads={planThreads}
+                  selectedThreadId={planSelectedThreadId}
+                  messages={planThreadMessages}
+                  activeThread={planActiveThread}
                   onSelectThread={(threadId) => setSelectedThreadId(threadId)}
                   onCreateThread={(botId, title) =>
-                    handleCreateThread(botId, title, visibleOverview.projectId)
+                    handleCreateThread(botId, title, planProjectId)
                   }
                   onSendMessage={handleSendChatMessage}
                   onHandoffThread={handleHandoffThread}

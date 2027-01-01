@@ -596,42 +596,6 @@ export const reviewDraftProposalRpc = defineRpc({
   }),
 });
 
-export const exportDocToRepoRpc = defineRpc({
-  name: "studio.docs.export_to_repo",
-  input: z.object({
-    spaceId: z.string().min(1),
-    projectId: z.string().min(1),
-    docId: z.string().min(1),
-    docVersion: z.number().int().min(1),
-    repoBindingId: z.string().min(1),
-    targetRelativePath: z.string().min(1),
-    isPrivateSpec: z.boolean().default(true),
-  }),
-  output: z.object({
-    exported: z.boolean(),
-    reason: z.string().optional(),
-    targetPath: z.string().optional(),
-    proposalId: z.string().optional(),
-  }),
-});
-
-export const runPreFreezeCrossCheckRpc = defineRpc({
-  name: "studio.projects.cross_check",
-  input: z.object({
-    spaceId: safeIdentifierSchema,
-    projectId: z.string().min(1),
-    authorityUserId: z.string().min(1).default("studio-operator"),
-    targetOutcome: z.string().min(1),
-    reviewerAProvider: z.string().min(1).default("codex/gpt-6.3-astra"),
-    reviewerBProvider: z.string().min(1).default("antigravity/gemini-4-neon"),
-    timeoutMs: z.number().int().positive().optional(),
-  }),
-  output: z.object({
-    checkId: z.string(),
-    status: z.literal("running"),
-  }),
-});
-
 /**
  * Computes a deterministic SHA-256 hash over an ordered multi-repo manifest.
  * Any commit change in any bound repository produces a distinct hash.

@@ -169,50 +169,55 @@ export function parseBotReplyDirectives(rawText: string): {
   return { cleanBody, cardKind, rawCardJson, docProposals };
 }
 
+/**
+ * Strict fail-closed turn success check: only `idle` with no error counts as success.
+ * `timeout`, `permission`, and `error` outcomes are always treated as failures.
+ */
+function isTurnSuccessful(res: { status: string; error?: string | null }): boolean {
+  return res.status === "idle" && !res.error;
+}
+
 function parseReviewerJsonFindings(rawText: string): {
   costAndTradeoffs: string[];
   findings: ReviewerFinding[];
 } {
   const jsonMatch = rawText.match(/```json\s*\n([\s\S]*?)```/i) ?? rawText.match(/(\{[\s\S]*\})/);
-  if (jsonMatch?.[1]) {
-    try {
-      const parsed = JSON.parse(jsonMatch[1]) as {
-        costAndTradeoffs?: unknown;
-        findings?: unknown;
-      };
-      const costAndTradeoffs = Array.isArray(parsed.costAndTradeoffs)
-        ? parsed.costAndTradeoffs.map((x) => String(x)).filter(Boolean)
-        : [];
-      const findings: ReviewerFinding[] = [];
-      if (Array.isArray(parsed.findings)) {
-        for (const item of parsed.findings) {
-          if (!item || typeof item !== "object") continue;
-          const rec = item as Record<string, unknown>;
-          const sev = rec.severity;
-          const action = rec.recommendedAction;
-          findings.push({
-            id: typeof rec.id === "string" && rec.id ? rec.id : `f_${randomUUID().slice(0, 6)}`,
-            severity: sev === "blocker" || sev === "major" || sev === "minor" ? sev : "minor",
-            summary: typeof rec.summary === "string" ? rec.summary : String(rec.summary ?? ""),
-            impactTarget: typeof rec.impactTarget === "string" ? rec.impactTarget : "spec",
-            recommendedAction:
-              action === "fix_now" || action === "ask" || action === "defer" || action === "ship"
-                ? action
-                : "ask",
-          });
-        }
-      }
-      return { costAndTradeoffs, findings };
-    } catch {
-      // Fall through to plain-text summary handling.
-    }
+  if (!jsonMatch?.[1]) {
+    throw new Error("CROSS_CHECK_REVIEWER_OUTPUT_UNPARSEABLE");
   }
 
-  const trimmed = rawText.trim();
-  return {
-    costAndTradeoffs: trimmed ? [trimmed.slice(0, 240)] : [],
-    findings: [],
-  };
+  let parsed: { costAndTradeoffs?: unknown; findings?: unknown };
+  try {
+    parsed = JSON.parse(jsonMatch[1]) as { costAndTradeoffs?: unknown; findings?: unknown };
+  } catch {
+    throw new Error("CROSS_CHECK_REVIEWER_OUTPUT_UNPARSEABLE");
+  }
+  // Fail closed: a missing findings array never degrades to an implicit "ready to freeze".
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.findings)) {
+    throw new Error("CROSS_CHECK_REVIEWER_OUTPUT_INVALID");
+  }
+
+  const costAndTradeoffs = Array.isArray(parsed.costAndTradeoffs)
+    ? parsed.costAndTradeoffs.map((x) => String(x)).filter(Boolean)
+    : [];
+  const findings: ReviewerFinding[] = [];
+  for (const item of parsed.findings) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const sev = rec.severity;
+    const action = rec.recommendedAction;
+    findings.push({
+      id: typeof rec.id === "string" && rec.id ? rec.id : `f_${randomUUID().slice(0, 6)}`,
+      severity: sev === "blocker" || sev === "major" || sev === "minor" ? sev : "minor",
+      summary: typeof rec.summary === "string" ? rec.summary : String(rec.summary ?? ""),
+      impactTarget: typeof rec.impactTarget === "string" ? rec.impactTarget : "spec",
+      recommendedAction:
+        action === "fix_now" || action === "ask" || action === "defer" || action === "ship"
+          ? action
+          : "ask",
+    });
+  }
+  return { costAndTradeoffs, findings };
 }
 
 export class StudioBotChatRuntime {
@@ -220,6 +225,7 @@ export class StudioBotChatRuntime {
   private readonly sessionsBaseDir: string;
   private readonly spawnChatAgent: NonNullable<BotChatRuntimeDeps["spawnChatAgent"]>;
   private readonly backgroundTasks = new Map<string, Promise<void>>();
+  private readonly activeSessions = new Set<BotChatSessionHandle>();
   private closed = false;
 
   public constructor(options: {
@@ -233,11 +239,33 @@ export class StudioBotChatRuntime {
     this.spawnChatAgent = options.deps?.spawnChatAgent ?? defaultSpawnChatAgent;
   }
 
+  private async spawnTracked(
+    params: Parameters<NonNullable<BotChatRuntimeDeps["spawnChatAgent"]>>[0],
+  ): Promise<BotChatSessionHandle> {
+    const session = await this.spawnChatAgent(params);
+    this.activeSessions.add(session);
+    return session;
+  }
+
+  private async archiveTracked(session: BotChatSessionHandle): Promise<void> {
+    if (!this.activeSessions.delete(session)) return;
+    try {
+      await session.archive();
+    } catch {
+      // Best-effort cleanup of ephemeral background session.
+    }
+  }
+
   /**
    * Reconciles orphaned `running` Bot chat turns after plugin reload/restart with per-Space fault isolation.
    */
-  public recoverOnStartup(): { recoveredThreadIds: string[]; failedSpaceIds: string[] } {
+  public recoverOnStartup(): {
+    recoveredThreadIds: string[];
+    recoveredDelegationIds: string[];
+    failedSpaceIds: string[];
+  } {
     const recoveredThreadIds: string[] = [];
+    const recoveredDelegationIds: string[] = [];
     const failedSpaceIds: string[] = [];
     const spaces = listAuthorizedSpaces(this.studioDb);
     const now = new Date().toISOString();
@@ -262,12 +290,33 @@ export class StudioBotChatRuntime {
             .run(now, space.id, row.thread_id);
           recoveredThreadIds.push(row.thread_id);
         }
+
+        const orphanDelegations = this.studioDb.db
+          .prepare(
+            `SELECT id FROM bot_delegations
+             WHERE space_id = ? AND status IN ('queued', 'running')`,
+          )
+          .all(space.id) as Array<{ id: string }>;
+
+        for (const row of orphanDelegations) {
+          if (this.backgroundTasks.has(`del:${space.id}:${row.id}`)) continue;
+          this.studioDb.db
+            .prepare(
+              `UPDATE bot_delegations
+               SET status = 'failed',
+                   receipt_summary = COALESCE(receipt_summary, 'INTERRUPTED_BY_RESTART'),
+                   updated_at = ?
+               WHERE space_id = ? AND id = ? AND status IN ('queued', 'running')`,
+            )
+            .run(now, space.id, row.id);
+          recoveredDelegationIds.push(row.id);
+        }
       } catch {
         failedSpaceIds.push(space.id);
       }
     }
 
-    return { recoveredThreadIds, failedSpaceIds };
+    return { recoveredThreadIds, recoveredDelegationIds, failedSpaceIds };
   }
 
   public createThread(input: {
@@ -470,6 +519,18 @@ export class StudioBotChatRuntime {
     authVersionBound?: number;
   }): BotThreadSessionSummary {
     assertSpaceOperational(this.studioDb, input.spaceId);
+    const runningOld = this.studioDb.db
+      .prepare(
+        `SELECT s.thread_id FROM bot_thread_sessions s
+         INNER JOIN bot_threads t ON t.space_id = s.space_id AND t.id = s.thread_id
+         WHERE s.space_id = ? AND t.project_id = ? AND t.bot_id = ?
+           AND t.status = 'active' AND s.turn_status = 'running'
+         LIMIT 1`,
+      )
+      .get(input.spaceId, input.projectId, input.botId) as { thread_id: string } | undefined;
+    if (runningOld) {
+      throw new Error(`HANDOFF_BLOCKED_BY_RUNNING_TURN:${runningOld.thread_id}`);
+    }
     return this.studioDb.transaction(() => {
       const created = this.createThread({
         spaceId: input.spaceId,
@@ -625,26 +686,31 @@ export class StudioBotChatRuntime {
         .run(now, input.spaceId, input.threadId);
     });
 
-    const spaceSessionDir = resolvePathWithinRoot(this.sessionsBaseDir, input.spaceId);
-    mkdirSync(spaceSessionDir, { recursive: true });
-
-    const roleSummary =
-      findRoleTemplate(bot.roleTemplateId)?.description ??
-      `${bot.kind} bot (${bot.roleTemplateId}, readOnly=${bot.toolPolicy.readOnly})`;
-
-    const prompt = this.buildIsolatedBotPrompt({
-      spaceId: input.spaceId,
-      threadId: input.threadId,
-      projectId: threadRow.project_id,
-      botName: bot.name,
-      botId: bot.id,
-      systemPrompt: roleSummary,
-      latestUserMessage: trimmedBody,
-    });
-
-    let session: BotChatSessionHandle;
+    const taskKey = `${input.spaceId}:${input.threadId}`;
+    let session: BotChatSessionHandle | null = null;
+    // Every step after claiming the `running` slot is guarded so failures always release the thread.
     try {
-      session = await this.spawnChatAgent({
+      if (this.closed) {
+        throw new Error("BOT_RUNTIME_CLOSED");
+      }
+      const spaceSessionDir = resolvePathWithinRoot(this.sessionsBaseDir, input.spaceId);
+      mkdirSync(spaceSessionDir, { recursive: true });
+
+      const roleSummary =
+        findRoleTemplate(bot.roleTemplateId)?.description ??
+        `${bot.kind} bot (${bot.roleTemplateId}, readOnly=${bot.toolPolicy.readOnly})`;
+
+      const prompt = this.buildIsolatedBotPrompt({
+        spaceId: input.spaceId,
+        threadId: input.threadId,
+        projectId: threadRow.project_id,
+        botName: bot.name,
+        botId: bot.id,
+        systemPrompt: roleSummary,
+        latestUserMessage: trimmedBody,
+      });
+
+      session = await this.spawnTracked({
         paseo,
         cwd: spaceSessionDir,
         provider: `${bot.provider}/${bot.model}`,
@@ -663,33 +729,44 @@ export class StudioBotChatRuntime {
           ...(threadRow.project_id ? { "paseo-studio.projectId": threadRow.project_id } : {}),
         },
       });
-    } catch (error) {
-      const errMsg = error instanceof Error ? error.message : String(error);
+
+      if (this.closed) {
+        throw new Error("BOT_RUNTIME_CLOSED");
+      }
+
       this.studioDb.db
         .prepare(
           `UPDATE bot_thread_sessions
-           SET turn_status = 'failed', last_error = ?, updated_at = ?
+           SET paseo_agent_id = ?, updated_at = ?
            WHERE space_id = ? AND thread_id = ?`,
         )
-        .run(errMsg, new Date().toISOString(), input.spaceId, input.threadId);
+        .run(session.agentId, new Date().toISOString(), input.spaceId, input.threadId);
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      try {
+        this.studioDb.db
+          .prepare(
+            `UPDATE bot_thread_sessions
+             SET turn_status = 'failed', last_error = ?, updated_at = ?
+             WHERE space_id = ? AND thread_id = ?`,
+          )
+          .run(errMsg, new Date().toISOString(), input.spaceId, input.threadId);
+      } catch {
+        // Preserve the original error.
+      }
+      if (session) {
+        await this.archiveTracked(session);
+      }
       throw error;
     }
 
-    this.studioDb.db
-      .prepare(
-        `UPDATE bot_thread_sessions
-         SET paseo_agent_id = ?, updated_at = ?
-         WHERE space_id = ? AND thread_id = ?`,
-      )
-      .run(session.agentId, new Date().toISOString(), input.spaceId, input.threadId);
-
-    const taskKey = `${input.spaceId}:${input.threadId}`;
+    const activeSession = session;
     const bgTask = this.completeTurnInBackground({
       spaceId: input.spaceId,
       threadId: input.threadId,
       botId: bot.id,
       projectId: threadRow.project_id,
-      session,
+      session: activeSession,
       timeoutMs: input.timeoutMs ?? 180_000,
     }).finally(() => {
       this.backgroundTasks.delete(taskKey);
@@ -699,7 +776,7 @@ export class StudioBotChatRuntime {
     return {
       userMessageId,
       turnStatus: "running",
-      paseoAgentId: session.agentId,
+      paseoAgentId: activeSession.agentId,
     };
   }
 
@@ -824,15 +901,25 @@ export class StudioBotChatRuntime {
       // Re-verify Space operational status after async wait (fail-closed if paused mid-turn).
       assertSpaceOperational(this.studioDb, params.spaceId);
 
-      if (waitRes.status === "error" || waitRes.error) {
+      if (!isTurnSuccessful(waitRes)) {
         throw new Error(`BOT_TURN_FAILED:${waitRes.error ?? waitRes.status}`);
       }
 
-      const rawReply = waitRes.lastMessage ?? "";
+      const rawReply = (waitRes.lastMessage ?? "").trim();
+      if (!rawReply) {
+        throw new Error("BOT_EMPTY_RESPONSE");
+      }
       const parsed = parseBotReplyDirectives(rawReply);
       const now = new Date().toISOString();
 
       this.studioDb.transaction(() => {
+        const threadState = this.studioDb.db
+          .prepare("SELECT status FROM bot_threads WHERE space_id = ? AND id = ?")
+          .get(params.spaceId, params.threadId) as { status: string } | undefined;
+        if (threadState?.status !== "active") {
+          throw new Error(`THREAD_NOT_ACTIVE_AT_COMPLETION:${threadState?.status ?? "missing"}`);
+        }
+
         appendBotMessage(this.studioDb, {
           id: `msg_${randomUUID().slice(0, 10)}`,
           spaceId: params.spaceId,
@@ -885,11 +972,7 @@ export class StudioBotChatRuntime {
         // Ignore secondary failure if Space was removed or DB closed.
       }
     } finally {
-      try {
-        await params.session.archive();
-      } catch {
-        // Best-effort cleanup of ephemeral background session.
-      }
+      await this.archiveTracked(params.session);
     }
   }
 
@@ -914,6 +997,15 @@ export class StudioBotChatRuntime {
     assertSpaceOperational(this.studioDb, input.spaceId);
     assertSafeSpaceId(input.spaceId);
 
+    if (input.parentThreadId) {
+      const parentThread = this.studioDb.db
+        .prepare("SELECT id FROM bot_threads WHERE space_id = ? AND id = ?")
+        .get(input.spaceId, input.parentThreadId) as { id: string } | undefined;
+      if (!parentThread) {
+        throw new Error(`PARENT_THREAD_NOT_IN_SPACE:${input.spaceId}:${input.parentThreadId}`);
+      }
+    }
+
     const reqId = input.requestId?.trim() || `delreq_${randomUUID().slice(0, 10)}`;
     const delegationId = `del_${randomUUID().slice(0, 10)}`;
     const dispatched = dispatchDelegation(this.studioDb, {
@@ -935,68 +1027,101 @@ export class StudioBotChatRuntime {
     }
 
     const toBot = getBotIdentity(this.studioDb, input.spaceId, input.toBotId)!;
-    const spaceSessionDir = resolvePathWithinRoot(this.sessionsBaseDir, input.spaceId);
-    mkdirSync(spaceSessionDir, { recursive: true });
+    let session: BotChatSessionHandle | null = null;
+    try {
+      if (this.closed) {
+        throw new Error("BOT_RUNTIME_CLOSED");
+      }
+      const spaceSessionDir = resolvePathWithinRoot(this.sessionsBaseDir, input.spaceId);
+      mkdirSync(spaceSessionDir, { recursive: true });
 
-    updateDelegationStatus(this.studioDb, {
-      spaceId: input.spaceId,
-      delegationId: dispatched.delegation.id,
-      status: "running",
-    });
+      updateDelegationStatus(this.studioDb, {
+        spaceId: input.spaceId,
+        delegationId: dispatched.delegation.id,
+        status: "running",
+      });
 
-    const toRoleSummary =
-      findRoleTemplate(toBot.roleTemplateId)?.description ??
-      `${toBot.kind} bot (${toBot.roleTemplateId}, readOnly=${toBot.toolPolicy.readOnly})`;
+      const toRoleSummary =
+        findRoleTemplate(toBot.roleTemplateId)?.description ??
+        `${toBot.kind} bot (${toBot.roleTemplateId}, readOnly=${toBot.toolPolicy.readOnly})`;
 
-    const session = await this.spawnChatAgent({
-      paseo,
-      cwd: spaceSessionDir,
-      provider: `${toBot.provider}/${toBot.model}`,
-      thinkingOptionId: toBot.thinkingOptionId,
-      title: `Delegation｜${toBot.name} · ${input.title}`,
-      prompt: [
-        `You are "${toBot.name}" handling an intra-Space delegation inside Space "${input.spaceId}".`,
-        `Role Blueprint: ${toRoleSummary}`,
-        `Task: ${input.title}`,
-        `Instructions:\n${input.instructions}`,
-        "Return a concise, evidence-backed receipt.",
-      ].join("\n\n"),
-      labels: {
-        "studio.spaceId": input.spaceId,
-        "studio.delegationId": dispatched.delegation.id,
-      },
-      metadata: {
-        "paseo-studio.spaceId": input.spaceId,
-        "paseo-studio.delegationId": dispatched.delegation.id,
-      },
-    });
+      session = await this.spawnTracked({
+        paseo,
+        cwd: spaceSessionDir,
+        provider: `${toBot.provider}/${toBot.model}`,
+        thinkingOptionId: toBot.thinkingOptionId,
+        title: `Delegation｜${toBot.name} · ${input.title}`,
+        prompt: [
+          `You are "${toBot.name}" handling an intra-Space delegation inside Space "${input.spaceId}".`,
+          `Role Blueprint: ${toRoleSummary}`,
+          `Task: ${input.title}`,
+          `Instructions:\n${input.instructions}`,
+          "Return a concise, evidence-backed receipt.",
+        ].join("\n\n"),
+        labels: {
+          "studio.spaceId": input.spaceId,
+          "studio.delegationId": dispatched.delegation.id,
+        },
+        metadata: {
+          "paseo-studio.spaceId": input.spaceId,
+          "paseo-studio.delegationId": dispatched.delegation.id,
+        },
+      });
 
-    const taskKey = `del:${input.spaceId}:${dispatched.delegation.id}`;
-    const bgTask = (async () => {
+      if (this.closed) {
+        throw new Error("BOT_RUNTIME_CLOSED");
+      }
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
       try {
-        const res = await session.waitForFinish(input.timeoutMs ?? 180_000);
-        if (this.closed) return;
-        assertSpaceOperational(this.studioDb, input.spaceId);
-        if (res.status === "error" || res.error) {
-          throw new Error(res.error ?? res.status);
-        }
-        const receipt = (res.lastMessage ?? "Completed without message.").trim();
         updateDelegationStatus(this.studioDb, {
           spaceId: input.spaceId,
           delegationId: dispatched.delegation.id,
-          status: "completed",
-          receiptSummary: receipt.slice(0, 2000),
+          status: "failed",
+          receiptSummary: errMsg,
         });
-        if (input.parentThreadId) {
-          appendBotMessage(this.studioDb, {
-            id: `msg_${randomUUID().slice(0, 10)}`,
-            spaceId: input.spaceId,
-            threadId: input.parentThreadId,
-            senderKind: "system",
-            senderId: toBot.id,
-            body: `[Delegation Receipt · ${toBot.name} · ${input.title}]\n${receipt}`,
-          });
+      } catch {
+        // Preserve the original error.
+      }
+      if (session) {
+        await this.archiveTracked(session);
+      }
+      throw error;
+    }
+
+    const activeSession = session;
+    const taskKey = `del:${input.spaceId}:${dispatched.delegation.id}`;
+    const bgTask = (async () => {
+      try {
+        const res = await activeSession.waitForFinish(input.timeoutMs ?? 180_000);
+        if (this.closed) return;
+        assertSpaceOperational(this.studioDb, input.spaceId);
+        if (!isTurnSuccessful(res)) {
+          throw new Error(`DELEGATION_TURN_FAILED:${res.error ?? res.status}`);
         }
+        const receipt = (res.lastMessage ?? "").trim();
+        if (!receipt) {
+          throw new Error("DELEGATION_EMPTY_RECEIPT");
+        }
+        // Completion and receipt posting commit atomically so a posting failure never leaves a half state.
+        this.studioDb.transaction(() => {
+          updateDelegationStatus(this.studioDb, {
+            spaceId: input.spaceId,
+            delegationId: dispatched.delegation.id,
+            status: "completed",
+            receiptSummary: receipt.slice(0, 2000),
+          });
+          if (input.parentThreadId) {
+            appendBotMessage(this.studioDb, {
+              id: `msg_${randomUUID().slice(0, 10)}`,
+              spaceId: input.spaceId,
+              threadId: input.parentThreadId,
+              senderKind: "system",
+              senderId: toBot.id,
+              body: `[Delegation Receipt · ${toBot.name} · ${input.title}]\n${receipt}`,
+            });
+          }
+        });
       } catch (error) {
         if (this.closed) return;
         const errMsg = error instanceof Error ? error.message : String(error);
@@ -1012,11 +1137,7 @@ export class StudioBotChatRuntime {
         }
       } finally {
         this.backgroundTasks.delete(taskKey);
-        try {
-          await session.archive();
-        } catch {
-          // Best-effort cleanup.
-        }
+        await this.archiveTracked(activeSession);
       }
     })();
     this.backgroundTasks.set(taskKey, bgTask);
@@ -1077,7 +1198,7 @@ export class StudioBotChatRuntime {
       ].join("\n");
 
     const runOne = async (role: string, provider: string): Promise<CrossCheckReviewerReport> => {
-      const session = await this.spawnChatAgent({
+      const session = await this.spawnTracked({
         paseo,
         cwd: spaceSessionDir,
         provider,
@@ -1088,7 +1209,7 @@ export class StudioBotChatRuntime {
       });
       try {
         const res = await session.waitForFinish(input.timeoutMs ?? 120_000);
-        if (res.status === "error" || res.error) {
+        if (!isTurnSuccessful(res)) {
           throw new Error(`CROSS_CHECK_REVIEWER_FAILED:${role}:${res.error ?? res.status}`);
         }
         const parsed = parseReviewerJsonFindings(res.lastMessage ?? "");
@@ -1099,11 +1220,7 @@ export class StudioBotChatRuntime {
           findings: parsed.findings,
         };
       } finally {
-        try {
-          await session.archive();
-        } catch {
-          // Ignore archive error.
-        }
+        await this.archiveTracked(session);
       }
     };
 
@@ -1123,53 +1240,13 @@ export class StudioBotChatRuntime {
     });
   }
 
-  /**
-   * Fast-returning background dispatcher for pre-freeze cross-check so Paseo's 30s RPC timeout
-   * is never exceeded when two live reviewer models run in parallel.
-   */
-  public dispatchPreFreezeCrossCheck(
-    paseo: PaseoApi,
-    input: {
-      spaceId: string;
-      projectId: string;
-      authorityUserId: string;
-      targetOutcome: string;
-      reviewerAProvider: string;
-      reviewerBProvider: string;
-      timeoutMs?: number;
-    },
-  ): { checkId: string; status: "running" } {
-    assertSpaceOperational(this.studioDb, input.spaceId);
-    assertSafeSpaceId(input.spaceId);
-    const docs = listLatestProjectDocuments(this.studioDb, {
-      spaceId: input.spaceId,
-      projectId: input.projectId,
-    });
-    if (docs.length === 0) {
-      throw new Error("NO_DOCUMENTS_FOR_CROSS_CHECK");
-    }
-
-    const checkId = `xc_${randomUUID().slice(0, 10)}`;
-    const taskKey = `xc:${input.spaceId}:${checkId}`;
-    const bgTask = this.runPreFreezeCrossCheck(paseo, input)
-      .then(() => undefined)
-      .catch(() => undefined)
-      .finally(() => {
-        this.backgroundTasks.delete(taskKey);
-      });
-    this.backgroundTasks.set(taskKey, bgTask);
-    return { checkId, status: "running" };
-  }
-
-  public async waitForCrossCheck(spaceId: string, checkId: string): Promise<void> {
-    const task = this.backgroundTasks.get(`xc:${spaceId}:${checkId}`);
-    if (task) {
-      await task;
-    }
-  }
-
   public close(): void {
     this.closed = true;
     this.backgroundTasks.clear();
+    const pending = Array.from(this.activeSessions);
+    this.activeSessions.clear();
+    for (const session of pending) {
+      void session.archive().catch(() => undefined);
+    }
   }
 }

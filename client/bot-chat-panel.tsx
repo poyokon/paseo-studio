@@ -13,11 +13,10 @@ export interface BotChatPanelProps {
   selectedThreadId: string | null;
   messages: readonly BotMessageViewDto[];
   activeThread: BotThreadSummaryDto | null;
-  projectId: string | null;
   onSelectThread: (threadId: string) => void;
   onCreateThread: (botId: string, title: string) => void;
   onSendMessage: (threadId: string, body: string) => void;
-  onHandoffThread?: (botId: string, newTitle: string, summary: string) => void;
+  onHandoffThread?: (projectId: string, botId: string, newTitle: string, summary: string) => void;
   onDelegateTask?: (fromBotId: string, toBotId: string, title: string, instructions: string) => void;
   colors: {
     surface0: string;
@@ -59,7 +58,6 @@ export function BotChatPanel({
   selectedThreadId,
   messages,
   activeThread,
-  projectId,
   onSelectThread,
   onCreateThread,
   onSendMessage,
@@ -213,10 +211,11 @@ export function BotChatPanel({
             >
               <Text style={styles.pillText}>+ Start Thread</Text>
             </Pressable>
-            {projectId && activeThread && onHandoffThread ? (
+            {activeThread?.projectId && activeThread.status === "active" && onHandoffThread ? (
               <Pressable
                 onPress={() =>
                   onHandoffThread(
+                    activeThread.projectId!,
                     activeThread.botId,
                     `${activeThread.title} (Cont.)`,
                     `Continued from ${activeThread.threadId} with ${messages.length} prior message(s).`,

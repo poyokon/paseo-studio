@@ -7,7 +7,6 @@ import { approveDecisionBrief } from "./server/orchestration/idempotency";
 import { StudioRealExecutor } from "./server/orchestration/real-executor";
 import { listProjectCrossChecks } from "./server/projects/cross-check";
 import {
-  exportDocumentToRepo,
   listDraftProposals,
   reviewDraftProposal,
 } from "./server/projects/docs-sync";
@@ -32,7 +31,6 @@ import {
   type DecisionInboxSummary,
   delegateBotTaskRpc,
   dispatchRealMilestoneRpc,
-  exportDocToRepoRpc,
   freezeRevisionRpc,
   grantDeliveryAuthorizationRpc,
   handoffBotThreadRpc,
@@ -47,7 +45,6 @@ import {
   readSpaceOverviewRpc,
   readStudioStatus,
   reviewDraftProposalRpc,
-  runPreFreezeCrossCheckRpc,
   saveDraftDocRpc,
   sendBotChatMessageRpc,
   shipApprovedMergeRpc,
@@ -236,15 +233,6 @@ export default function contribute(server: PluginServerContext) {
     })),
   }));
   server.handle(reviewDraftProposalRpc, (input) => reviewDraftProposal(runtime.studioDb, input));
-  server.handle(exportDocToRepoRpc, (input) => {
-    const res = exportDocumentToRepo(runtime.studioDb, input);
-    return res.exported
-      ? { exported: true, targetPath: res.targetPath }
-      : { exported: false, reason: res.reason, proposalId: res.proposalId };
-  });
-  server.handle(runPreFreezeCrossCheckRpc, (input) =>
-    botChat.dispatchPreFreezeCrossCheck(server.paseo, input),
-  );
 
   server.handle(listPendingBriefsRpc, ({ spaceId }) => {
     const allowedSpaces = spaceId
