@@ -1,0 +1,282 @@
+import type { DatabaseSync } from "node:sqlite";
+
+export interface Migration {
+  version: number;
+  name: string;
+  up(db: DatabaseSync): void;
+  down(db: DatabaseSync): void;
+}
+
+export const STUDIO_MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    name: "initial_studio_core",
+    up(db) {
+      db.exec(`
+        CREATE TABLE spaces (
+          id TEXT PRIMARY KEY,
+          slug TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          authority_host_id TEXT NOT NULL,
+          isolation_mode TEXT NOT NULL CHECK (isolation_mode IN ('logical', 'dedicated_host')),
+          default_profile TEXT NOT NULL CHECK (default_profile IN ('solo_autonomous', 'team_governed', 'fast_hotfix')),
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE authorization_grants (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          principal_id TEXT NOT NULL,
+          resource_ref TEXT NOT NULL,
+          actions_json TEXT NOT NULL,
+          auth_version INTEGER NOT NULL CHECK (auth_version >= 1),
+          expires_at TEXT NOT NULL,
+          revoked_at TEXT,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE
+        );
+        CREATE INDEX idx_auth_grants_lookup
+          ON authorization_grants (space_id, principal_id, resource_ref, revoked_at);
+
+        CREATE TABLE projects (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          mode TEXT NOT NULL CHECK (mode IN ('project', 'fast_hotfix')),
+          phase TEXT NOT NULL CHECK (phase IN ('plan_design', 'executing', 'paused', 'completed', 'archived')),
+          latest_revision_id TEXT,
+          execution_baseline_revision_id TEXT,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE project_documents (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('overview', 'architecture', 'adr', 'lint_contract', 'acceptance')),
+          version INTEGER NOT NULL CHECK (version >= 1),
+          status TEXT NOT NULL CHECK (status IN ('draft', 'reviewing', 'frozen', 'superseded')),
+          content TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          last_exported_content_hash TEXT,
+          expected_git_base_sha TEXT,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id, version),
+          FOREIGN KEY (space_id, project_id) REFERENCES projects(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE project_revisions (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          revision_seq INTEGER NOT NULL CHECK (revision_seq >= 1),
+          revision_kind TEXT NOT NULL CHECK (revision_kind IN ('initial', 'editorial', 'normative')),
+          doc_manifest_json TEXT NOT NULL,
+          task_tree_json TEXT NOT NULL,
+          policy_json TEXT NOT NULL,
+          frozen_by TEXT NOT NULL,
+          frozen_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          UNIQUE (space_id, project_id, revision_seq),
+          FOREIGN KEY (space_id, project_id) REFERENCES projects(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE milestones (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          seq INTEGER NOT NULL CHECK (seq >= 1),
+          title TEXT NOT NULL,
+          execution_baseline_revision_id TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('planned', 'active', 'verifying', 'awaiting_decision', 'delivered', 'blocked', 'paused')),
+          integration_branches_json TEXT NOT NULL DEFAULT '{}',
+          preview_refs_json TEXT NOT NULL DEFAULT '{}',
+          preview_manifest_hash TEXT,
+          total_rework_count INTEGER NOT NULL DEFAULT 0,
+          max_total_rework INTEGER NOT NULL DEFAULT 6,
+          last_progress_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          UNIQUE (space_id, project_id, seq),
+          FOREIGN KEY (space_id, project_id) REFERENCES projects(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE issues (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          milestone_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          execution_baseline_revision_id TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('queued', 'implementing', 'guardrails', 'verifying', 'merged_to_milestone', 'escalated', 'blocked')),
+          worktree_refs_json TEXT NOT NULL DEFAULT '{}',
+          attempt_count INTEGER NOT NULL DEFAULT 0,
+          max_attempts INTEGER NOT NULL DEFAULT 3,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id, milestone_id) REFERENCES milestones(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE execution_runs (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          milestone_id TEXT NOT NULL,
+          issue_id TEXT,
+          execution_baseline_revision_id TEXT NOT NULL,
+          stage TEXT NOT NULL,
+          target_key TEXT NOT NULL,
+          attempt_no INTEGER NOT NULL CHECK (attempt_no >= 1),
+          request_id TEXT NOT NULL,
+          fencing_token INTEGER NOT NULL CHECK (fencing_token >= 1),
+          external_action_key TEXT,
+          commit_sha_by_repo_json TEXT NOT NULL DEFAULT '{}',
+          candidate_manifest_hash TEXT,
+          status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'external_unknown', 'aborted')),
+          started_at TEXT NOT NULL,
+          ended_at TEXT,
+          PRIMARY KEY (space_id, id),
+          UNIQUE (space_id, request_id),
+          UNIQUE (space_id, execution_baseline_revision_id, target_key, stage, attempt_no),
+          FOREIGN KEY (space_id, milestone_id) REFERENCES milestones(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE verification_artifacts (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          run_id TEXT NOT NULL,
+          execution_baseline_revision_id TEXT NOT NULL,
+          commit_sha_by_repo_json TEXT NOT NULL,
+          candidate_manifest_hash TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          outcome TEXT NOT NULL CHECK (outcome IN ('passed', 'failed', 'unverified')),
+          exit_code INTEGER,
+          executed_test_count INTEGER NOT NULL DEFAULT 0,
+          assertion_delta INTEGER NOT NULL DEFAULT 0,
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          raw_log_hash TEXT NOT NULL,
+          evidence_summary TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id, run_id) REFERENCES execution_runs(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE decision_briefs (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          milestone_id TEXT NOT NULL,
+          execution_baseline_revision_id TEXT NOT NULL,
+          candidate_manifest_hash TEXT NOT NULL,
+          trigger TEXT NOT NULL,
+          authority_user_id TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('pending', 'decided', 'superseded')),
+          payload_json TEXT NOT NULL,
+          user_decision_json TEXT,
+          created_at TEXT NOT NULL,
+          decided_at TEXT,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id, milestone_id) REFERENCES milestones(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE studio_jobs (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          request_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'aborted')),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          UNIQUE (space_id, request_id),
+          FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE
+        );
+      `);
+    },
+    down(db) {
+      db.exec(`
+        DROP TABLE IF EXISTS studio_jobs;
+        DROP TABLE IF EXISTS decision_briefs;
+        DROP TABLE IF EXISTS verification_artifacts;
+        DROP TABLE IF EXISTS execution_runs;
+        DROP TABLE IF EXISTS issues;
+        DROP TABLE IF EXISTS milestones;
+        DROP TABLE IF EXISTS project_revisions;
+        DROP TABLE IF EXISTS project_documents;
+        DROP TABLE IF EXISTS projects;
+        DROP TABLE IF EXISTS authorization_grants;
+        DROP TABLE IF EXISTS spaces;
+      `);
+    },
+  },
+];
+
+function ensureMigrationsTable(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+  `);
+}
+
+export function getSchemaVersion(db: DatabaseSync): number {
+  ensureMigrationsTable(db);
+  const row = db
+    .prepare("SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations")
+    .get() as { version: number };
+  return Number(row.version ?? 0);
+}
+
+export function migrateUp(db: DatabaseSync, migrations: readonly Migration[] = STUDIO_MIGRATIONS): number {
+  ensureMigrationsTable(db);
+  const current = getSchemaVersion(db);
+  const pending = migrations
+    .filter((m) => m.version > current)
+    .sort((a, b) => a.version - b.version);
+
+  for (const migration of pending) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      migration.up(db);
+      db.prepare(
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+      ).run(migration.version, migration.name, new Date().toISOString());
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  return getSchemaVersion(db);
+}
+
+export function migrateDown(
+  db: DatabaseSync,
+  targetVersion: number,
+  migrations: readonly Migration[] = STUDIO_MIGRATIONS,
+): number {
+  ensureMigrationsTable(db);
+  const current = getSchemaVersion(db);
+  const toRevert = migrations
+    .filter((m) => m.version <= current && m.version > targetVersion)
+    .sort((a, b) => b.version - a.version);
+
+  for (const migration of toRevert) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      migration.down(db);
+      db.prepare("DELETE FROM schema_migrations WHERE version = ?").run(migration.version);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  return getSchemaVersion(db);
+}

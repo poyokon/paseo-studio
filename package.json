@@ -1,0 +1,37 @@
+{
+  "name": "paseo-studio",
+  "version": "0.1.0",
+  "description": "Multi-space Project & Orchestrator software studio plugin for Paseo.",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/poyokon/paseo-studio.git"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint:ox": "oxlint -c .oxlintrc.json index.server.ts index.client.tsx shared server client",
+    "lint:guardrails": "node tools/guardrails.mjs",
+    "lint": "npm run lint:ox && npm run lint:guardrails",
+    "test": "vitest run --config tools/vitest.config.mjs",
+    "test:watch": "vitest --config tools/vitest.config.mjs",
+    "ci:local": "node tools/local-ci.mjs",
+    "verify": "npm run typecheck && npm run lint && npm run test"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.23.2",
+    "@types/node": "^22.0.0",
+    "@types/react": "~19.2.0",
+    "fast-check": "^4.5.3",
+    "oxlint": "^1.42.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18",
+    "zod": "^4.4.3"
+  }
+}

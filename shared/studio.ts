@@ -1,0 +1,131 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+import { sha256Hex } from "./hash";
+
+export const STUDIO_PLUGIN_ID = "paseo-studio";
+export const STUDIO_SCREEN_ID = "studio-workbench";
+
+export const spaceIsolationModeSchema = z.enum(["logical", "dedicated_host"]);
+export type SpaceIsolationMode = z.infer<typeof spaceIsolationModeSchema>;
+
+export const pipelineProfileSchema = z.enum([
+  "solo_autonomous",
+  "team_governed",
+  "fast_hotfix",
+]);
+export type PipelineProfile = z.infer<typeof pipelineProfileSchema>;
+
+export const revisionKindSchema = z.enum(["initial", "editorial", "normative"]);
+export type RevisionKind = z.infer<typeof revisionKindSchema>;
+
+export const decisionVerdictSchema = z.enum(["fix_now", "ask", "defer", "ship"]);
+export type DecisionVerdict = z.infer<typeof decisionVerdictSchema>;
+
+export const decisionBriefStatusSchema = z.enum(["pending", "decided", "superseded"]);
+export type DecisionBriefStatus = z.infer<typeof decisionBriefStatusSchema>;
+
+export const executionRunStatusSchema = z.enum([
+  "queued",
+  "running",
+  "completed",
+  "failed",
+  "external_unknown",
+  "aborted",
+]);
+export type ExecutionRunStatus = z.infer<typeof executionRunStatusSchema>;
+
+export const verificationOutcomeSchema = z.enum(["passed", "failed", "unverified"]);
+export type VerificationOutcome = z.infer<typeof verificationOutcomeSchema>;
+
+export const studioStatusSchema = z.object({
+  pluginId: z.string(),
+  hostId: z.string(),
+  schemaVersion: z.number().int().nonnegative(),
+  spaceCount: z.number().int().nonnegative(),
+  activeRunCount: z.number().int().nonnegative(),
+  pendingBriefCount: z.number().int().nonnegative(),
+  uptimeMs: z.number().int().nonnegative(),
+});
+export type StudioStatus = z.infer<typeof studioStatusSchema>;
+
+export const readStudioStatus = defineRpc({
+  name: "studio.status.read",
+  input: z.object({}).default({}),
+  output: studioStatusSchema,
+});
+
+export const submitStudioJob = defineRpc({
+  name: "studio.jobs.submit",
+  input: z.object({
+    spaceId: z.string().min(1),
+    requestId: z.string().min(1),
+    kind: z.string().min(1),
+    payloadJson: z.string().default("{}"),
+  }),
+  output: z.object({
+    jobId: z.string().min(1),
+    disposition: z.enum(["queued", "deduplicated"]),
+  }),
+});
+
+/**
+ * Computes a deterministic SHA-256 hash over an ordered multi-repo manifest.
+ * Any commit change in any bound repository produces a distinct hash.
+ */
+export function computeCandidateManifestHash(commitShaByRepo: Record<string, string>): string {
+  const entries = Object.entries(commitShaByRepo)
+    .map(([repoBindingId, commitSha]) => [repoBindingId.trim(), commitSha.trim()] as const)
+    .filter(([repoBindingId, commitSha]) => repoBindingId.length > 0 && commitSha.length > 0)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+
+  if (entries.length === 0) {
+    throw new Error("candidate manifest must include at least one repoBindingId -> commitSha entry");
+  }
+
+  return sha256Hex(JSON.stringify(entries));
+}
+
+export interface RunBusinessKeyInput {
+  spaceId: string;
+  executionBaselineRevisionId: string;
+  targetKey: string;
+  stage: string;
+  attemptNo: number;
+}
+
+export function buildRunBusinessKey(input: RunBusinessKeyInput): string {
+  return JSON.stringify([
+    input.spaceId,
+    input.executionBaselineRevisionId,
+    input.targetKey,
+    input.stage,
+    input.attemptNo,
+  ]);
+}
+
+export interface ExternalActionKeyInput {
+  spaceId: string;
+  executionBaselineRevisionId: string;
+  milestoneId: string;
+  actionType: string;
+  targetKey: string;
+  candidateManifestHash: string;
+}
+
+/**
+ * Stable external operation deduplication key scoped by concrete targetKey
+ * (repository binding, environment, or release target) so multi-repo actions
+ * in the same milestone never collide while retries on the same target keep the same key.
+ */
+export function buildExternalActionKey(input: ExternalActionKeyInput): string {
+  return sha256Hex(
+    JSON.stringify([
+      input.spaceId,
+      input.executionBaselineRevisionId,
+      input.milestoneId,
+      input.actionType,
+      input.targetKey,
+      input.candidateManifestHash,
+    ]),
+  );
+}

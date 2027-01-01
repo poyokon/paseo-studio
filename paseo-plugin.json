@@ -1,0 +1,8 @@
+{
+  "id": "paseo-studio",
+  "name": "Paseo Studio",
+  "description": "Multi-space Project & Orchestrator studio plugin for Paseo: Plan & Design human-in-the-loop specs, autonomous milestone pipelines, hard guardrails, and four-layer decision briefs.",
+  "requirements": {
+    "paseo": ">=0.23.2"
+  }
+}

@@ -1,0 +1,30 @@
+# Paseo Studio
+
+**Paseo Studio** (`paseo-studio`) is a multi-space Project & Orchestrator software studio plugin for [Paseo](https://paseo.sh).
+
+## Core Architecture
+
+- **Multi-Space Isolation (`Space`)**: Strictly isolated workspaces with single-writer host authority (`authorityHostId`), fail-closed persistent authorization (`AuthorizationGrant`), separation of duties, and independent quotas.
+- **Project-Centered Two-Phase Workflow**:
+  - **Plan & Design (Human-in-the-loop)**: Co-create versioned `ProjectDocuments` and `Project -> Milestones -> Issues` trees, run independent cross-checks, and atomically freeze an immutable `ProjectRevision`.
+  - **Build / Test / Deploy (Orchestrator-Centered)**: Delegate execution to a persistent `Orchestrator Agent` backed by hard architectural guardrails, deterministic headless verification, isolated preview channels, and observability feedback.
+- **Four-Layer Decision Briefs**: Every review converges on Requirements & Authority, Solution & Cost, Observed Verified Behavior (written exclusively by Studio's isolated runner), and an actionable four-way decision (`fix_now` / `ask` / `defer` / `ship`) with optimistic locking.
+
+## Project Structure
+
+- `index.server.ts` & `server/` — Paseo daemon subprocess runtime, SQLite migrations, authorization, idempotency, and orchestration services.
+- `index.client.tsx` & `client/` — Cross-platform React Native UI for the independent `Studio` workbench screen.
+- `shared/` — Pure Zod schemas, RPC contracts, and deterministic shared utilities (no Node.js or React runtime imports).
+- `tools/` — Architectural guardrails, public-content scanner, Vitest config, and read-only worktree local CI runner.
+
+## Verification
+
+```bash
+npm install
+npm run verify      # typecheck + Oxlint + 5 architectural guardrails + Vitest
+npm run ci:local    # run full verification in an isolated read-only Git worktree
+```
+
+## License
+
+Apache-2.0
