@@ -6,7 +6,7 @@ import { sha256Hex } from "../../shared/hash";
 import type { StudioDatabase } from "../db/client";
 import { assertSpaceOperational } from "../spaces/service";
 import { resolvePathWithinRoot } from "../workspaces/selector";
-import type { ProjectDocKind } from "./service";
+import { createDraftDocumentVersion, type ProjectDocKind } from "./service";
 
 export interface DraftProposalRecord {
   id: string;
@@ -220,4 +220,105 @@ export function listDraftProposals(
     status: row.status,
     createdAt: row.created_at,
   }));
+}
+
+/**
+ * Creates a pending human/co-creation draft proposal without mutating any frozen document.
+ */
+export function submitCoCreationDraftProposal(
+  studioDb: StudioDatabase,
+  input: {
+    spaceId: string;
+    projectId: string;
+    docKind: ProjectDocKind;
+    sourceRef: string;
+    proposedContent: string;
+  },
+): string {
+  assertSpaceOperational(studioDb, input.spaceId);
+  return createDraftProposal(studioDb, {
+    spaceId: input.spaceId,
+    projectId: input.projectId,
+    docKind: input.docKind,
+    source: "human",
+    sourceRef: input.sourceRef,
+    proposedContent: input.proposedContent,
+  });
+}
+
+/**
+ * Human review of a pending draft proposal (from repo drift, design learning, or Bot co-creation).
+ * Accepting creates a NEW `draft` document version — NEVER mutates a frozen version or self-freezes.
+ */
+export function reviewDraftProposal(
+  studioDb: StudioDatabase,
+  input: {
+    spaceId: string;
+    projectId: string;
+    proposalId: string;
+    decision: "accept" | "reject";
+    targetDocId?: string;
+    nowIso?: string;
+  },
+): {
+  reviewed: boolean;
+  status: "accepted" | "rejected";
+  createdDocId: string | null;
+  createdDocVersion: number | null;
+} {
+  assertSpaceOperational(studioDb, input.spaceId);
+
+  return studioDb.transaction(() => {
+    const row = studioDb.db
+      .prepare(
+        `SELECT id, doc_kind, proposed_content, status
+         FROM project_doc_draft_proposals
+         WHERE space_id = ? AND project_id = ? AND id = ?`,
+      )
+      .get(input.spaceId, input.projectId, input.proposalId) as
+      | { id: string; doc_kind: ProjectDocKind; proposed_content: string; status: string }
+      | undefined;
+
+    if (!row) {
+      throw new Error(`DRAFT_PROPOSAL_NOT_FOUND:${input.proposalId}`);
+    }
+    if (row.status !== "pending") {
+      throw new Error(`DRAFT_PROPOSAL_NOT_PENDING:${row.status}`);
+    }
+
+    const nextStatus = input.decision === "accept" ? "accepted" : "rejected";
+    studioDb.db
+      .prepare(
+        `UPDATE project_doc_draft_proposals
+         SET status = ?
+         WHERE space_id = ? AND project_id = ? AND id = ? AND status = 'pending'`,
+      )
+      .run(nextStatus, input.spaceId, input.projectId, input.proposalId);
+
+    if (input.decision === "reject") {
+      return {
+        reviewed: true,
+        status: "rejected",
+        createdDocId: null,
+        createdDocVersion: null,
+      };
+    }
+
+    const docId = input.targetDocId?.trim() || `doc-${row.doc_kind}`;
+    const created = createDraftDocumentVersion(studioDb, {
+      id: docId,
+      spaceId: input.spaceId,
+      projectId: input.projectId,
+      kind: row.doc_kind,
+      content: row.proposed_content,
+      nowIso: input.nowIso,
+    });
+
+    return {
+      reviewed: true,
+      status: "accepted",
+      createdDocId: created.id,
+      createdDocVersion: created.version,
+    };
+  });
 }

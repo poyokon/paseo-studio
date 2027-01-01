@@ -20,6 +20,7 @@ const CORE_TENANT_TABLES = [
   "bot_identities",
   "bot_memories",
   "bot_threads",
+  "bot_thread_sessions",
   "bot_messages",
   "project_handoffs",
   "bot_delegations",

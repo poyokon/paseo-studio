@@ -210,6 +210,27 @@ export const readSpaceOverviewRpc = defineRpc({
         contentPreview: z.string(),
       }),
     ),
+    draftProposals: z.array(
+      z.object({
+        id: z.string(),
+        docKind: z.string(),
+        source: z.string(),
+        sourceRef: z.string(),
+        proposedContentPreview: z.string(),
+        status: z.string(),
+      }),
+    ),
+    crossChecks: z.array(
+      z.object({
+        id: z.string(),
+        reviewerAModel: z.string(),
+        reviewerBModel: z.string(),
+        dualModelVerified: z.boolean(),
+        verdict: z.enum(["ready_to_freeze", "needs_revision"]),
+        findingCount: z.number().int().nonnegative(),
+        createdAt: z.string(),
+      }),
+    ),
     repoBindings: z.array(
       z.object({
         id: z.string(),
@@ -427,6 +448,187 @@ export const shipApprovedMergeRpc = defineRpc({
     worktreeCleaned: z.boolean(),
     cleanupWarning: z.string().nullable(),
     agentArchived: z.boolean(),
+  }),
+});
+
+export const botThreadSummarySchema = z.object({
+  threadId: z.string(),
+  spaceId: z.string(),
+  botId: z.string(),
+  botName: z.string(),
+  projectId: z.string().nullable(),
+  title: z.string(),
+  status: z.enum(["active", "handed_off", "archived"]),
+  turnStatus: z.enum(["idle", "running", "failed"]),
+  lastError: z.string().nullable(),
+  paseoAgentId: z.string().nullable(),
+  messageCount: z.number().int().nonnegative(),
+  updatedAt: z.string(),
+});
+export type BotThreadSummaryDto = z.infer<typeof botThreadSummarySchema>;
+
+export const botMessageViewSchema = z.object({
+  id: z.string(),
+  threadId: z.string(),
+  senderKind: z.enum(["human", "bot", "system"]),
+  senderId: z.string(),
+  body: z.string(),
+  cardJson: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type BotMessageViewDto = z.infer<typeof botMessageViewSchema>;
+
+export const createBotThreadRpc = defineRpc({
+  name: "studio.chat.create_thread",
+  input: z.object({
+    spaceId: safeIdentifierSchema,
+    botId: z.string().min(1),
+    projectId: z.string().nullable().optional(),
+    title: z.string().min(1),
+  }),
+  output: botThreadSummarySchema,
+});
+
+export const listBotThreadsRpc = defineRpc({
+  name: "studio.chat.list_threads",
+  input: z.object({
+    spaceId: z.string().min(1),
+    botId: z.string().optional(),
+    projectId: z.string().optional(),
+  }),
+  output: z.object({
+    threads: z.array(botThreadSummarySchema),
+  }),
+});
+
+export const readBotThreadRpc = defineRpc({
+  name: "studio.chat.read_thread",
+  input: z.object({
+    spaceId: z.string().min(1),
+    threadId: z.string().min(1),
+  }),
+  output: z.object({
+    thread: botThreadSummarySchema.nullable(),
+    messages: z.array(botMessageViewSchema),
+  }),
+});
+
+export const sendBotChatMessageRpc = defineRpc({
+  name: "studio.chat.send_message",
+  input: z.object({
+    spaceId: safeIdentifierSchema,
+    threadId: z.string().min(1),
+    senderId: z.string().min(1).default("studio-operator"),
+    body: z.string().min(1),
+    timeoutMs: z.number().int().positive().optional(),
+  }),
+  output: z.object({
+    userMessageId: z.string(),
+    turnStatus: z.literal("running"),
+    paseoAgentId: z.string(),
+  }),
+});
+
+export const handoffBotThreadRpc = defineRpc({
+  name: "studio.chat.handoff_thread",
+  input: z.object({
+    spaceId: safeIdentifierSchema,
+    projectId: z.string().min(1),
+    botId: z.string().min(1),
+    newTitle: z.string().min(1),
+    readonlyContextSummary: z.string().min(1),
+  }),
+  output: botThreadSummarySchema,
+});
+
+export const delegateBotTaskRpc = defineRpc({
+  name: "studio.chat.delegate",
+  input: z.object({
+    spaceId: safeIdentifierSchema,
+    fromBotId: z.string().min(1),
+    toBotId: z.string().min(1),
+    projectId: z.string().nullable().optional(),
+    parentThreadId: z.string().nullable().optional(),
+    title: z.string().min(1),
+    instructions: z.string().min(1),
+    timeoutMs: z.number().int().positive().optional(),
+  }),
+  output: z.object({
+    delegationId: z.string(),
+    status: z.string(),
+  }),
+});
+
+export const listDelegationsRpc = defineRpc({
+  name: "studio.chat.list_delegations",
+  input: z.object({
+    spaceId: z.string().min(1),
+  }),
+  output: z.object({
+    delegations: z.array(
+      z.object({
+        id: z.string(),
+        fromBotId: z.string(),
+        toBotId: z.string(),
+        title: z.string(),
+        status: z.string(),
+        receiptSummary: z.string().nullable(),
+        updatedAt: z.string(),
+      }),
+    ),
+  }),
+});
+
+export const reviewDraftProposalRpc = defineRpc({
+  name: "studio.docs.review_proposal",
+  input: z.object({
+    spaceId: z.string().min(1),
+    projectId: z.string().min(1),
+    proposalId: z.string().min(1),
+    decision: z.enum(["accept", "reject"]),
+    targetDocId: z.string().optional(),
+  }),
+  output: z.object({
+    reviewed: z.boolean(),
+    status: z.enum(["accepted", "rejected"]),
+    createdDocId: z.string().nullable(),
+    createdDocVersion: z.number().int().nullable(),
+  }),
+});
+
+export const exportDocToRepoRpc = defineRpc({
+  name: "studio.docs.export_to_repo",
+  input: z.object({
+    spaceId: z.string().min(1),
+    projectId: z.string().min(1),
+    docId: z.string().min(1),
+    docVersion: z.number().int().min(1),
+    repoBindingId: z.string().min(1),
+    targetRelativePath: z.string().min(1),
+    isPrivateSpec: z.boolean().default(true),
+  }),
+  output: z.object({
+    exported: z.boolean(),
+    reason: z.string().optional(),
+    targetPath: z.string().optional(),
+    proposalId: z.string().optional(),
+  }),
+});
+
+export const runPreFreezeCrossCheckRpc = defineRpc({
+  name: "studio.projects.cross_check",
+  input: z.object({
+    spaceId: safeIdentifierSchema,
+    projectId: z.string().min(1),
+    authorityUserId: z.string().min(1).default("studio-operator"),
+    targetOutcome: z.string().min(1),
+    reviewerAProvider: z.string().min(1).default("codex/gpt-6.3-astra"),
+    reviewerBProvider: z.string().min(1).default("antigravity/gemini-4-neon"),
+    timeoutMs: z.number().int().positive().optional(),
+  }),
+  output: z.object({
+    checkId: z.string(),
+    status: z.literal("running"),
   }),
 });
 

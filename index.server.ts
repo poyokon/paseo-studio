@@ -1,9 +1,16 @@
 import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { StudioBotChatRuntime } from "./server/bots/chat-runtime";
 import { createBotIdentity, listSpaceBots } from "./server/bots/identity";
+import { listSpaceDelegations } from "./server/bots/threads";
 import { approveDecisionBrief } from "./server/orchestration/idempotency";
 import { StudioRealExecutor } from "./server/orchestration/real-executor";
-import { listDraftProposals } from "./server/projects/docs-sync";
+import { listProjectCrossChecks } from "./server/projects/cross-check";
+import {
+  exportDocumentToRepo,
+  listDraftProposals,
+  reviewDraftProposal,
+} from "./server/projects/docs-sync";
 import {
   createDraftDocumentVersion,
   createProject,
@@ -17,22 +24,32 @@ import { createTodo, listScopedTodos } from "./server/tools/personal-tools";
 import {
   approveBriefRpc,
   bindProjectRepoRpc,
+  createBotThreadRpc,
   createProjectRpc,
   createSpaceBotRpc,
   createSpaceRpc,
   createSpaceTodoRpc,
   type DecisionInboxSummary,
+  delegateBotTaskRpc,
   dispatchRealMilestoneRpc,
+  exportDocToRepoRpc,
   freezeRevisionRpc,
   grantDeliveryAuthorizationRpc,
+  handoffBotThreadRpc,
+  listBotThreadsRpc,
+  listDelegationsRpc,
   listPendingBriefsRpc,
   listRealRunsRpc,
   listSpaceBotsRpc,
   listSpacesRpc,
+  readBotThreadRpc,
   readRealRunRpc,
   readSpaceOverviewRpc,
   readStudioStatus,
+  reviewDraftProposalRpc,
+  runPreFreezeCrossCheckRpc,
   saveDraftDocRpc,
+  sendBotChatMessageRpc,
   shipApprovedMergeRpc,
   submitStudioJob,
   toggleSpacePausedRpc,
@@ -47,9 +64,14 @@ export default function contribute(server: PluginServerContext) {
     studioDb: runtime.studioDb,
     worktreesBaseDir: join(server.dataDir, "worktrees"),
   });
+  const botChat = new StudioBotChatRuntime({
+    studioDb: runtime.studioDb,
+    sessionsBaseDir: join(server.dataDir, "bot-sessions"),
+  });
 
-  // Reconcile any in-flight runs left over from a prior plugin reload or host restart.
+  // Reconcile any in-flight runs and bot turns left over from a prior plugin reload or host restart.
   realExecutor.recoverOnStartup();
+  botChat.recoverOnStartup();
 
   server.handle(readStudioStatus, () => runtime.readStatus());
   server.handle(submitStudioJob, (input) => runtime.submitJob(input));
@@ -196,6 +218,34 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(shipApprovedMergeRpc, (input) => realExecutor.shipApprovedLocalMerge(input));
 
+  server.handle(createBotThreadRpc, (input) => botChat.createThread(input));
+  server.handle(listBotThreadsRpc, (input) => ({ threads: botChat.listThreads(input) }));
+  server.handle(readBotThreadRpc, (input) => botChat.readThreadState(input));
+  server.handle(sendBotChatMessageRpc, (input) => botChat.sendMessage(server.paseo, input));
+  server.handle(handoffBotThreadRpc, (input) => botChat.handoffThread(input));
+  server.handle(delegateBotTaskRpc, (input) => botChat.executeDelegation(server.paseo, input));
+  server.handle(listDelegationsRpc, ({ spaceId }) => ({
+    delegations: listSpaceDelegations(runtime.studioDb, spaceId).map((d) => ({
+      id: d.id,
+      fromBotId: d.fromBotId,
+      toBotId: d.toBotId,
+      title: d.title,
+      status: d.status,
+      receiptSummary: d.receiptSummary,
+      updatedAt: d.updatedAt,
+    })),
+  }));
+  server.handle(reviewDraftProposalRpc, (input) => reviewDraftProposal(runtime.studioDb, input));
+  server.handle(exportDocToRepoRpc, (input) => {
+    const res = exportDocumentToRepo(runtime.studioDb, input);
+    return res.exported
+      ? { exported: true, targetPath: res.targetPath }
+      : { exported: false, reason: res.reason, proposalId: res.proposalId };
+  });
+  server.handle(runPreFreezeCrossCheckRpc, (input) =>
+    botChat.dispatchPreFreezeCrossCheck(server.paseo, input),
+  );
+
   server.handle(listPendingBriefsRpc, ({ spaceId }) => {
     const allowedSpaces = spaceId
       ? listAuthorizedSpaces(runtime.studioDb, { allowedSpaceIds: [spaceId] })
@@ -324,11 +374,30 @@ export default function contribute(server: PluginServerContext) {
         }))
       : [];
 
-    const pendingProposals = project
-      ? listDraftProposals(runtime.studioDb, { spaceId, projectId: project.id }).filter(
-          (p) => p.status === "pending",
-        ).length
-      : 0;
+    const rawProposals = project
+      ? listDraftProposals(runtime.studioDb, { spaceId, projectId: project.id })
+      : [];
+    const draftProposals = rawProposals.map((p) => ({
+      id: p.id,
+      docKind: p.docKind,
+      source: p.source,
+      sourceRef: p.sourceRef,
+      proposedContentPreview: p.proposedContent.slice(0, 240),
+      status: p.status,
+    }));
+    const pendingProposals = rawProposals.filter((p) => p.status === "pending").length;
+
+    const crossChecks = project
+      ? listProjectCrossChecks(runtime.studioDb, { spaceId, projectId: project.id }).map((c) => ({
+          id: c.id,
+          reviewerAModel: c.reviewerAModel,
+          reviewerBModel: c.reviewerBModel,
+          dualModelVerified: c.dualModelVerified,
+          verdict: c.verdict,
+          findingCount: c.findings.length,
+          createdAt: c.createdAt,
+        }))
+      : [];
 
     const alertRow = runtime.studioDb.db
       .prepare(
@@ -357,6 +426,8 @@ export default function contribute(server: PluginServerContext) {
       executionBaselineRevisionId: project?.execution_baseline_revision_id ?? null,
       milestones,
       documents: docs,
+      draftProposals,
+      crossChecks,
       repoBindings,
       todos,
       pendingDraftProposalCount: pendingProposals,
@@ -366,6 +437,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   return async () => {
+    botChat.close();
     await realExecutor.close();
     runtime.close();
   };

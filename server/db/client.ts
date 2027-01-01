@@ -13,6 +13,7 @@ export class StudioDatabase {
   public readonly hostId: string;
   public readonly dbPath: string;
   private closed = false;
+  private txDepth = 0;
 
   public constructor(options: StudioDatabaseOptions) {
     this.hostId = options.hostId;
@@ -51,6 +52,24 @@ export class StudioDatabase {
   }
 
   public transaction<T>(fn: () => T): T {
+    if (this.txDepth > 0) {
+      const sp = `sp_${this.txDepth}`;
+      this.txDepth += 1;
+      this.db.exec(`SAVEPOINT ${sp}`);
+      try {
+        const result = fn();
+        this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+        return result;
+      } catch (error) {
+        this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+        this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+        throw error;
+      } finally {
+        this.txDepth -= 1;
+      }
+    }
+
+    this.txDepth = 1;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const result = fn();
@@ -59,6 +78,8 @@ export class StudioDatabase {
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
+    } finally {
+      this.txDepth = 0;
     }
   }
 

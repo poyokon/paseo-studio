@@ -120,3 +120,49 @@ export function recordPreFreezeCrossCheck(
     fourLayerBriefPayload,
   };
 }
+
+export interface ProjectCrossCheckSummary {
+  id: string;
+  targetDocManifestHash: string;
+  reviewerAModel: string;
+  reviewerBModel: string;
+  dualModelVerified: boolean;
+  verdict: "ready_to_freeze" | "needs_revision";
+  findings: ReviewerFinding[];
+  createdAt: string;
+}
+
+export function listProjectCrossChecks(
+  studioDb: StudioDatabase,
+  params: { spaceId: string; projectId: string },
+): ProjectCrossCheckSummary[] {
+  const rows = studioDb.db
+    .prepare(
+      `SELECT id, target_doc_manifest_hash, reviewer_a_model, reviewer_b_model,
+              dual_model_verified, findings_json, verdict, created_at
+       FROM project_cross_checks
+       WHERE space_id = ? AND project_id = ?
+       ORDER BY created_at DESC`,
+    )
+    .all(params.spaceId, params.projectId) as Array<{
+    id: string;
+    target_doc_manifest_hash: string;
+    reviewer_a_model: string;
+    reviewer_b_model: string;
+    dual_model_verified: number;
+    findings_json: string;
+    verdict: "ready_to_freeze" | "needs_revision";
+    created_at: string;
+  }>;
+
+  return rows.map((row) => ({
+    id: row.id,
+    targetDocManifestHash: row.target_doc_manifest_hash,
+    reviewerAModel: row.reviewer_a_model,
+    reviewerBModel: row.reviewer_b_model,
+    dualModelVerified: row.dual_model_verified === 1,
+    verdict: row.verdict,
+    findings: JSON.parse(row.findings_json) as ReviewerFinding[],
+    createdAt: row.created_at,
+  }));
+}

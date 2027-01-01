@@ -651,6 +651,28 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
       db.exec("DROP TABLE IF EXISTS real_execution_state;");
     },
   },
+  {
+    version: 7,
+    name: "bot_thread_sessions",
+    up(db) {
+      db.exec(`
+        CREATE TABLE bot_thread_sessions (
+          thread_id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          bot_id TEXT NOT NULL,
+          paseo_agent_id TEXT,
+          turn_status TEXT NOT NULL CHECK (turn_status IN ('idle', 'running', 'failed')),
+          last_error TEXT,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, thread_id),
+          FOREIGN KEY (space_id, thread_id) REFERENCES bot_threads(space_id, id) ON DELETE CASCADE
+        );
+      `);
+    },
+    down(db) {
+      db.exec("DROP TABLE IF EXISTS bot_thread_sessions;");
+    },
+  },
 ];
 
 function ensureMigrationsTable(db: DatabaseSync): void {
