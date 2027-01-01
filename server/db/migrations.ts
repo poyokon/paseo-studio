@@ -211,6 +211,177 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 2,
+    name: "m1_spaces_bots_and_governance",
+    up(db) {
+      db.exec(`
+        CREATE TABLE space_policies (
+          space_id TEXT PRIMARY KEY,
+          authority_policy_json TEXT NOT NULL,
+          sod_policy_json TEXT NOT NULL,
+          quota_json TEXT NOT NULL,
+          paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
+          fault_count INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE bot_identities (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('orchestrator', 'specialist')),
+          role_template_id TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          model TEXT NOT NULL,
+          thinking_option_id TEXT NOT NULL,
+          project_scope_json TEXT NOT NULL,
+          memory_namespace TEXT NOT NULL,
+          tool_policy_json TEXT NOT NULL,
+          hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE bot_memories (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          memory_namespace TEXT NOT NULL,
+          bot_id TEXT NOT NULL,
+          topic TEXT NOT NULL,
+          content TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id, bot_id) REFERENCES bot_identities(space_id, id) ON DELETE CASCADE
+        );
+        CREATE INDEX idx_bot_memories_ns
+          ON bot_memories (space_id, memory_namespace, updated_at);
+
+        CREATE TABLE bot_threads (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          bot_id TEXT NOT NULL,
+          project_id TEXT,
+          title TEXT NOT NULL,
+          adopted_from_thread_id TEXT,
+          pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+          status TEXT NOT NULL CHECK (status IN ('active', 'handed_off', 'archived')),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id, bot_id) REFERENCES bot_identities(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE bot_messages (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          sender_kind TEXT NOT NULL CHECK (sender_kind IN ('human', 'bot', 'system')),
+          sender_id TEXT NOT NULL,
+          body TEXT NOT NULL,
+          card_json TEXT,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id, thread_id) REFERENCES bot_threads(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE project_handoffs (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          bot_id TEXT NOT NULL,
+          active_thread_id TEXT NOT NULL,
+          previous_thread_ids_json TEXT NOT NULL,
+          readonly_context_summary TEXT NOT NULL,
+          auth_version_bound INTEGER NOT NULL CHECK (auth_version_bound >= 1),
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          UNIQUE (space_id, project_id, bot_id),
+          FOREIGN KEY (space_id, bot_id) REFERENCES bot_identities(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE bot_delegations (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          from_bot_id TEXT NOT NULL,
+          to_bot_id TEXT NOT NULL,
+          project_id TEXT,
+          title TEXT NOT NULL,
+          instructions TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed', 'canceled')),
+          receipt_summary TEXT,
+          request_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          UNIQUE (space_id, request_id),
+          FOREIGN KEY (space_id, from_bot_id) REFERENCES bot_identities(space_id, id) ON DELETE CASCADE,
+          FOREIGN KEY (space_id, to_bot_id) REFERENCES bot_identities(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE bot_routines (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          bot_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          schedule_expr TEXT NOT NULL,
+          prompt TEXT NOT NULL,
+          read_only INTEGER NOT NULL DEFAULT 1 CHECK (read_only = 1),
+          enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+          last_run_at TEXT,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id, bot_id) REFERENCES bot_identities(space_id, id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE sod_action_ledger (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          subject_key TEXT NOT NULL,
+          role_kind TEXT NOT NULL CHECK (role_kind IN ('author', 'reviewer', 'releaser')),
+          bot_id TEXT NOT NULL,
+          human_principal_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id, bot_id) REFERENCES bot_identities(space_id, id) ON DELETE CASCADE
+        );
+        CREATE INDEX idx_sod_ledger_subject
+          ON sod_action_ledger (space_id, subject_key, role_kind);
+
+        CREATE TABLE tool_approval_audit (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          bot_id TEXT NOT NULL,
+          human_principal_id TEXT NOT NULL,
+          tool_name TEXT NOT NULL,
+          resource_ref TEXT NOT NULL,
+          action TEXT NOT NULL,
+          decision TEXT NOT NULL CHECK (decision IN ('allowed', 'denied', 'requires_human_approval')),
+          reason TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id, bot_id) REFERENCES bot_identities(space_id, id) ON DELETE CASCADE
+        );
+      `);
+    },
+    down(db) {
+      db.exec(`
+        DROP TABLE IF EXISTS tool_approval_audit;
+        DROP TABLE IF EXISTS sod_action_ledger;
+        DROP TABLE IF EXISTS bot_routines;
+        DROP TABLE IF EXISTS bot_delegations;
+        DROP TABLE IF EXISTS project_handoffs;
+        DROP TABLE IF EXISTS bot_messages;
+        DROP TABLE IF EXISTS bot_threads;
+        DROP TABLE IF EXISTS bot_memories;
+        DROP TABLE IF EXISTS bot_identities;
+        DROP TABLE IF EXISTS space_policies;
+      `);
+    },
+  },
 ];
 
 function ensureMigrationsTable(db: DatabaseSync): void {

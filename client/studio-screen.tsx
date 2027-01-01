@@ -7,23 +7,28 @@ import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import {
+  type BotSummary,
+  listSpaceBotsRpc,
+  listSpacesRpc,
   readStudioStatus,
+  type SpaceSummary,
   STUDIO_SCREEN_ID,
   type StudioStatus,
 } from "../shared/studio";
+import { BUILTIN_ROLE_TEMPLATES } from "../shared/templates";
 
 type StudioSurfaceId =
   | "control_tower"
+  | "decision_inbox"
   | "plan_design"
   | "execution"
-  | "decision_inbox"
   | "governance";
 
 const SURFACES: readonly { id: StudioSurfaceId; label: string; description: string }[] = [
   {
     id: "control_tower",
     label: "Control Tower",
-    description: "Read-only cross-space health summary and active project overview.",
+    description: "Read-only cross-space health summary and isolated Space switcher.",
   },
   {
     id: "decision_inbox",
@@ -43,7 +48,7 @@ const SURFACES: readonly { id: StudioSurfaceId; label: string; description: stri
   {
     id: "governance",
     label: "Governance",
-    description: "Space authority, pipeline profiles, architectural lint rules, and verification budgets.",
+    description: "Space authority, Bot identities, role templates, fail-closed tool gates, and lint budgets.",
   },
 ];
 
@@ -59,18 +64,25 @@ export function StudioSidebarItem({ openScreen }: PluginSidebarItemProps) {
 
 export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const fetchStatus = useRpc(readStudioStatus);
+  const fetchSpaces = useRpc(listSpacesRpc);
+  const fetchBots = useRpc(listSpaceBotsRpc);
+
   const [activeSurface, setActiveSurface] = useState<StudioSurfaceId>("control_tower");
   const [status, setStatus] = useState<StudioStatus | null>(null);
+  const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
+  const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(null);
+  const [bots, setBots] = useState<BotSummary[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    fetchStatus({})
-      .then((snapshot) => {
-        if (!cancelled) {
-          setStatus(snapshot);
-          setErrorMessage(null);
-        }
+    Promise.all([fetchStatus({}), fetchSpaces({})])
+      .then(([snapshot, spaceList]) => {
+        if (cancelled) return;
+        setStatus(snapshot);
+        setSpaces(spaceList.spaces);
+        setSelectedSpaceId((prev) => prev ?? spaceList.spaces[0]?.id ?? null);
+        setErrorMessage(null);
       })
       .catch((error: unknown) => {
         if (!cancelled) {
@@ -80,10 +92,26 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
     return () => {
       cancelled = true;
     };
-  }, [fetchStatus]);
+  }, [fetchStatus, fetchSpaces]);
 
-  const currentSurface =
-    SURFACES.find((item) => item.id === activeSurface) ?? SURFACES[0];
+  useEffect(() => {
+    if (!selectedSpaceId) return;
+    let cancelled = false;
+    fetchBots({ spaceId: selectedSpaceId, includeHidden: false })
+      .then((res) => {
+        if (!cancelled) setBots(res.bots);
+      })
+      .catch(() => {
+        if (!cancelled) setBots([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchBots, selectedSpaceId]);
+
+  const currentSurface = SURFACES.find((item) => item.id === activeSurface) ?? SURFACES[0];
+  const activeSpace = spaces.find((s) => s.id === selectedSpaceId) ?? null;
+  const visibleBots = activeSpace ? bots : [];
 
   const styles = useMemo(
     () => ({
@@ -144,6 +172,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       cardBody: {
         color: theme.colors.foregroundMuted,
         fontSize: theme.fontSize?.sm ?? 13,
+        marginBottom: 4,
       },
     }),
     [theme, layout.compact],
@@ -177,10 +206,60 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
         })}
       </View>
 
+      {spaces.length > 0 ? (
+        <View style={styles.tabRow}>
+          {spaces.map((space) => {
+            const selected = space.id === selectedSpaceId;
+            return (
+              <Pressable
+                key={space.id}
+                onPress={() => setSelectedSpaceId(space.id)}
+                style={[styles.tab, selected ? styles.tabActive : null]}
+              >
+                <Text style={styles.tabLabel}>
+                  {space.name} ({space.paused ? "paused" : space.defaultProfile})
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+
       {currentSurface ? (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>{currentSurface.label}</Text>
           <Text style={styles.cardBody}>{currentSurface.description}</Text>
+        </View>
+      ) : null}
+
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>
+          {activeSpace ? `Space: ${activeSpace.name}` : "Spaces"}
+        </Text>
+        {activeSpace ? (
+          <Text style={styles.cardBody}>
+            Authority Host: {activeSpace.authorityHostId} · Isolation: {activeSpace.isolationMode} · Bots: {visibleBots.length}
+          </Text>
+        ) : (
+          <Text style={styles.cardBody}>
+            No Spaces configured yet. Create an isolated Space to instantiate Orchestrator and Specialist Bots.
+          </Text>
+        )}
+        {visibleBots.map((bot) => (
+          <Text key={bot.id} style={styles.cardBody}>
+            • {bot.name} [{bot.kind}] — {bot.provider}/{bot.model} ({bot.thinkingOptionId})
+          </Text>
+        ))}
+      </View>
+
+      {activeSurface === "governance" ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Shared Role Templates ({BUILTIN_ROLE_TEMPLATES.length})</Text>
+          {BUILTIN_ROLE_TEMPLATES.map((tpl) => (
+            <Text key={tpl.id} style={styles.cardBody}>
+              • {tpl.title} ({tpl.kind}) — {tpl.defaultProvider}/{tpl.defaultModel}
+            </Text>
+          ))}
         </View>
       ) : null}
     </ScrollView>

@@ -16,6 +16,16 @@ const DISALLOWED_BINARY_EXTENSIONS = new Set([
 
 const CORE_TENANT_TABLES = [
   "authorization_grants",
+  "space_policies",
+  "bot_identities",
+  "bot_memories",
+  "bot_threads",
+  "bot_messages",
+  "project_handoffs",
+  "bot_delegations",
+  "bot_routines",
+  "sod_action_ledger",
+  "tool_approval_audit",
   "projects",
   "project_documents",
   "project_revisions",
@@ -94,10 +104,12 @@ function extractImports(content) {
 function extractSqlStrings(content) {
   const snippets = [];
   const templateRe = /`([^`]*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^`]*)`/gi;
-  const quoteRe = /["']([^"'\n]*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^"'\n]*)["']/gi;
+  const doubleQuoteRe = /"([^"\n]*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^"\n]*)"/gi;
+  const singleQuoteRe = /'([^'\n]*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^'\n]*)'/gi;
   let match;
   while ((match = templateRe.exec(content)) !== null) snippets.push(match[1]);
-  while ((match = quoteRe.exec(content)) !== null) snippets.push(match[1]);
+  while ((match = doubleQuoteRe.exec(content)) !== null) snippets.push(match[1]);
+  while ((match = singleQuoteRe.exec(content)) !== null) snippets.push(match[1]);
   return snippets;
 }
 

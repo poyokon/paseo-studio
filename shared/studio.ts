@@ -68,6 +68,73 @@ export const submitStudioJob = defineRpc({
   }),
 });
 
+export const spaceSummarySchema = z.object({
+  id: z.string().min(1),
+  slug: z.string().min(1),
+  name: z.string().min(1),
+  authorityHostId: z.string().min(1),
+  isolationMode: spaceIsolationModeSchema,
+  defaultProfile: pipelineProfileSchema,
+  paused: z.boolean(),
+  faultCount: z.number().int().nonnegative(),
+});
+export type SpaceSummary = z.infer<typeof spaceSummarySchema>;
+
+export const botSummarySchema = z.object({
+  id: z.string().min(1),
+  spaceId: z.string().min(1),
+  name: z.string().min(1),
+  kind: z.enum(["orchestrator", "specialist"]),
+  roleTemplateId: z.string().min(1),
+  provider: z.string().min(1),
+  model: z.string().min(1),
+  thinkingOptionId: z.string().min(1),
+  hidden: z.boolean(),
+});
+export type BotSummary = z.infer<typeof botSummarySchema>;
+
+export const listSpacesRpc = defineRpc({
+  name: "studio.spaces.list",
+  input: z.object({}).default({}),
+  output: z.object({
+    spaces: z.array(spaceSummarySchema),
+  }),
+});
+
+export const createSpaceRpc = defineRpc({
+  name: "studio.spaces.create",
+  input: z.object({
+    id: z.string().min(1),
+    slug: z.string().min(1),
+    name: z.string().min(1),
+    isolationMode: spaceIsolationModeSchema.default("logical"),
+    defaultProfile: pipelineProfileSchema.default("solo_autonomous"),
+  }),
+  output: spaceSummarySchema,
+});
+
+export const listSpaceBotsRpc = defineRpc({
+  name: "studio.bots.list",
+  input: z.object({
+    spaceId: z.string().min(1),
+    includeHidden: z.boolean().default(false),
+  }),
+  output: z.object({
+    bots: z.array(botSummarySchema),
+  }),
+});
+
+export const createSpaceBotRpc = defineRpc({
+  name: "studio.bots.create",
+  input: z.object({
+    id: z.string().min(1),
+    spaceId: z.string().min(1),
+    name: z.string().min(1),
+    roleTemplateId: z.string().min(1),
+  }),
+  output: botSummarySchema,
+});
+
 /**
  * Computes a deterministic SHA-256 hash over an ordered multi-repo manifest.
  * Any commit change in any bound repository produces a distinct hash.
