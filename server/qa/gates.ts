@@ -89,7 +89,7 @@ export async function runCandidateDeterministicGate(
     explicitTestGardeningAuthorized: params.explicitTestGardeningAuthorized,
   });
 
-  const effectivePassed = testOut.passed && deltaGate.allowed;
+  const effectivePassed = testOut.passed && testOut.exitCode === 0 && testOut.executedTestCount > 0 && deltaGate.allowed;
   const testArt = recordTrustedVerificationArtifact(studioDb, {
     id: `art_int_${randomUUID()}`,
     spaceId: params.spaceId,
@@ -113,7 +113,7 @@ export async function runCandidateDeterministicGate(
     passed: effectivePassed,
     reason: !deltaGate.allowed
       ? deltaGate.reason
-      : testOut.passed
+      : effectivePassed
         ? "DETERMINISTIC_GATES_PASSED"
         : "INTEGRATION_TESTS_FAILED",
     artifactIds,

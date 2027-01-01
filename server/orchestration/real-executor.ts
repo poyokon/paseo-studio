@@ -1,9 +1,10 @@
 import { observeHandle, waitWithHistory } from "../bots/session-history";
 import { assertTaskOrigin, linkTask } from "../bots/thread-tasks";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import { extname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { startWorktreePreviewServer, type ActivePreviewServer } from "./app-preview";
+import { candidateEnvironment, detectRepoChecks, runChecks, type ArgvCheckSpec } from "./repo-checks";
+import { join, resolve } from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import { execCommand } from "@getpaseo/plugin/server";
 import { computeCandidateManifestHash } from "../../shared/studio";
@@ -19,7 +20,7 @@ import {
   listLatestProjectDocuments,
   listProjectRepoBindings,
 } from "../projects/service";
-import { type CheckExecutionOutput, runCandidateDeterministicGate } from "../qa/gates";
+import { runCandidateDeterministicGate } from "../qa/gates";
 import { assertSpaceOperational, listAuthorizedSpaces } from "../spaces/service";
 import { resolvePathWithinRoot } from "../workspaces/selector";
 import {
@@ -83,11 +84,7 @@ export interface RealAgentSession {
   archive: () => Promise<void>;
 }
 
-export interface ArgvCheckSpec {
-  command: string;
-  args: string[];
-  label: string;
-}
+export type { ArgvCheckSpec } from "./repo-checks";
 
 export interface RealExecutorDeps {
   execGit?: (args: string[], cwd: string) => Promise<{ stdout: string; stderr: string }>;
@@ -139,22 +136,6 @@ interface RawPersistedRunRow {
 const SAFE_SPACE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const SAFE_GIT_BRANCH_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$/;
 
-const PREVIEW_SECURITY_HEADERS = {
-  "x-content-type-options": "nosniff",
-  "content-security-policy":
-    "default-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-} as const;
-
-const MIME_BY_EXT: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".mjs": "application/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".txt": "text/plain; charset=utf-8",
-};
-
 function assertSafeSpaceId(spaceId: string): void {
   if (!SAFE_SPACE_ID_RE.test(spaceId)) {
     throw new Error("INVALID_SPACE_ID");
@@ -176,15 +157,6 @@ export function assertSafeGitBranchName(branch: string): string {
     throw new Error(`INVALID_GIT_BRANCH:${trimmed}`);
   }
   return trimmed;
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
 }
 
 function mapPersistedRun(row: RawPersistedRunRow): RealRunSnapshot {
@@ -231,7 +203,7 @@ async function defaultExecArgvCheck(
   const t0 = Date.now();
   try {
     const res = await execCommand(spec.command, spec.args, {
-      cwd,
+      cwd, env: candidateEnvironment(), shell: false,
       timeout: 120_000,
       maxBuffer: 8 * 1024 * 1024,
     });
@@ -294,45 +266,6 @@ async function defaultSpawnAgent(params: {
   };
 }
 
-function detectRepoCheckSpecs(worktreePath: string): {
-  lintSpec: ArgvCheckSpec;
-  testSpec: ArgvCheckSpec;
-} {
-  let pkgScripts: Record<string, string> = {};
-  const pkgPath = join(worktreePath, "package.json");
-  if (existsSync(pkgPath)) {
-    try {
-      const parsed = JSON.parse(readFileSync(pkgPath, "utf8")) as {
-        scripts?: Record<string, string>;
-      };
-      pkgScripts = parsed.scripts ?? {};
-    } catch {
-      pkgScripts = {};
-    }
-  }
-
-  const lintSpec: ArgvCheckSpec = pkgScripts.lint
-    ? { command: "npm", args: ["run", "lint"], label: "npm run lint" }
-    : { command: "git", args: ["diff", "--check", "HEAD~1..HEAD"], label: "git diff --check" };
-
-  const testSpec: ArgvCheckSpec = pkgScripts.test
-    ? { command: "npm", args: ["test"], label: "npm test" }
-    : { command: "node", args: ["--version"], label: "node --version" };
-
-  return { lintSpec, testSpec };
-}
-
-function estimateExecutedTests(output: string): number {
-  const passMatch = output.match(/# pass\s+(\d+)/i);
-  if (passMatch?.[1]) return Number(passMatch[1]);
-  const vitestMatch = output.match(/Tests\s+(\d+)\s+passed/i);
-  if (vitestMatch?.[1]) return Number(vitestMatch[1]);
-  const okLines = output
-    .split("\n")
-    .filter((line) => /^\s*(?:ok \d+|✓|✔|PASS\b)/.test(line)).length;
-  return Math.max(1, okLines);
-}
-
 /**
  * Computes net test assertion delta across test files in a unified diff so silent test deletion
  * is caught by `evaluateAssertionDeltaGate` during real execution.
@@ -377,102 +310,6 @@ export function computeAssertionDeltaFromDiff(diffText: string): number {
   return added - removed;
 }
 
-interface ActivePreviewServer {
-  server: Server;
-  url: string;
-  port: number;
-}
-
-async function startWorktreePreviewServer(params: {
-  worktreePath: string;
-  commitSha: string;
-  branchName: string;
-  changedFiles: string[];
-}): Promise<ActivePreviewServer> {
-  const server = createServer((req, res) => {
-    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (reqUrl.pathname === "/health") {
-      res.writeHead(200, {
-        ...PREVIEW_SECURITY_HEADERS,
-        "content-type": "application/json; charset=utf-8",
-      });
-      res.end(
-        JSON.stringify({
-          ok: true,
-          commitSha: params.commitSha,
-          branchName: params.branchName,
-          changedFiles: params.changedFiles,
-        }),
-      );
-      return;
-    }
-
-    let decodedPath: string;
-    try {
-      decodedPath = decodeURIComponent(reqUrl.pathname);
-    } catch {
-      res.writeHead(400, { ...PREVIEW_SECURITY_HEADERS, "content-type": "text/plain; charset=utf-8" });
-      res.end("Bad Request");
-      return;
-    }
-
-    const segments = decodedPath.split("/").filter(Boolean);
-    // Block all dotfiles / dot-directories (.git, .env, .ssh, etc.) and path traversal segments.
-    if (segments.some((seg) => seg.startsWith(".") || seg.includes("\\") || seg.includes("\0"))) {
-      res.writeHead(403, { ...PREVIEW_SECURITY_HEADERS, "content-type": "text/plain; charset=utf-8" });
-      res.end("Forbidden");
-      return;
-    }
-
-    const isRoot = segments.length === 0;
-    const relPath = isRoot ? "index.html" : segments.join("/");
-    try {
-      const target = resolvePathWithinRoot(params.worktreePath, relPath);
-      if (existsSync(target) && statSync(target).isFile()) {
-        const mime = MIME_BY_EXT[extname(target)] ?? "application/octet-stream";
-        res.writeHead(200, { ...PREVIEW_SECURITY_HEADERS, "content-type": mime });
-        res.end(readFileSync(target));
-        return;
-      }
-    } catch {
-      res.writeHead(403, { ...PREVIEW_SECURITY_HEADERS, "content-type": "text/plain; charset=utf-8" });
-      res.end("Forbidden");
-      return;
-    }
-
-    if (!isRoot) {
-      res.writeHead(404, { ...PREVIEW_SECURITY_HEADERS, "content-type": "text/plain; charset=utf-8" });
-      res.end("Not Found");
-      return;
-    }
-
-    res.writeHead(200, {
-      ...PREVIEW_SECURITY_HEADERS,
-      "content-type": "text/html; charset=utf-8",
-    });
-    res.end(
-      `<!doctype html><html><body><h1>Studio Preview</h1><p>Commit: ${escapeHtml(params.commitSha)}</p><p>Branch: ${escapeHtml(params.branchName)}</p><p>Files: ${escapeHtml(params.changedFiles.join(", "))}</p></body></html>`,
-    );
-  });
-
-  await new Promise<void>((resolveListen, rejectListen) => {
-    server.once("error", rejectListen);
-    server.listen(0, "127.0.0.1", () => resolveListen());
-  });
-
-  const addr = server.address();
-  if (!addr || typeof addr === "string") {
-    server.close();
-    throw new Error("PREVIEW_PORT_BIND_FAILED");
-  }
-
-  return {
-    server,
-    port: addr.port,
-    url: `http://127.0.0.1:${addr.port}`,
-  };
-}
-
 export class StudioRealExecutor {
   private readonly studioDb: StudioDatabase;
   private readonly worktreesBaseDir: string;
@@ -485,6 +322,7 @@ export class StudioRealExecutor {
   private readonly sessions = new Map<string, RealAgentSession>();
   private readonly backgroundTasks = new Map<string, Promise<void>>();
   private readonly repoMergeLocks = new Map<string, Promise<void>>();
+  private readonly shutdown = new AbortController();
   private closed = false;
 
   public constructor(options: {
@@ -1202,45 +1040,16 @@ export class StudioRealExecutor {
           snapshot.fencingToken,
         );
 
-      const { lintSpec, testSpec } = detectRepoCheckSpecs(snapshot.worktreePath);
-
+      const plan = detectRepoChecks(snapshot.worktreePath);
       const gate = await runCandidateDeterministicGate(this.studioDb, {
         spaceId: snapshot.spaceId,
         runId: snapshot.runId,
         executionBaselineRevisionId: params.baselineRevisionId,
         commitShaByRepo,
-        executeArchLint: async (): Promise<CheckExecutionOutput> => {
-          const out = await this.execArgvCheck(lintSpec, snapshot.worktreePath);
-          const combined = `${out.stdout}\n${out.stderr}`.trim();
-          return {
-            passed: out.exitCode === 0,
-            exitCode: out.exitCode,
-            executedTestCount: 1,
-            assertionDelta: 0,
-            durationMs: out.durationMs,
-            rawLog: combined || lintSpec.label,
-            summary:
-              out.exitCode === 0
-                ? `Lint passed (${lintSpec.label})`
-                : `Lint failed (${lintSpec.label}): ${combined.slice(0, 200)}`,
-          };
-        },
-        executeIntegrationTests: async (): Promise<CheckExecutionOutput> => {
-          const out = await this.execArgvCheck(testSpec, snapshot.worktreePath);
-          const combined = `${out.stdout}\n${out.stderr}`.trim();
-          return {
-            passed: out.exitCode === 0,
-            exitCode: out.exitCode,
-            executedTestCount: estimateExecutedTests(combined),
-            assertionDelta,
-            durationMs: out.durationMs,
-            rawLog: combined || testSpec.label,
-            summary:
-              out.exitCode === 0
-                ? `Tests passed (${testSpec.label})`
-                : `Tests failed (${testSpec.label}): ${combined.slice(0, 200)}`,
-          };
-        },
+        executeArchLint: () => runChecks(this.execArgvCheck, snapshot.worktreePath, plan.lint),
+        executeIntegrationTests: () => runChecks(this.execArgvCheck, snapshot.worktreePath, plan.tests, {
+          assertionDelta, missing: plan.missing,
+        }),
       });
 
       this.assertRunStillActiveAndAligned(
@@ -1272,20 +1081,16 @@ export class StudioRealExecutor {
       snapshot.stage = "preview";
       persist();
 
-      const preview = await startWorktreePreviewServer({
-        worktreePath: snapshot.worktreePath,
-        commitSha: candidateSha,
-        branchName: snapshot.branchName,
-        changedFiles,
-      });
+      const preview = await startWorktreePreviewServer(
+        snapshot.worktreePath, plan, this.execArgvCheck, this.shutdown.signal,
+      );
+      if (this.closed) {
+        await preview.close();
+        return;
+      }
       this.previews.set(snapshot.runId, preview);
       snapshot.previewUrl = preview.url;
       snapshot.previewPort = preview.port;
-
-      const healthRes = await fetch(`${preview.url}/health`);
-      if (!healthRes.ok) {
-        throw new Error(`PREVIEW_HEALTH_PROBE_FAILED:${healthRes.status}`);
-      }
 
       this.assertRunStillActiveAndAligned(
         snapshot.spaceId,
@@ -1339,7 +1144,7 @@ export class StudioRealExecutor {
         verifiedFacts: [
           `Candidate commit ${candidateSha.slice(0, 12)} created on ${snapshot.branchName}`,
           `Isolated Runner gate: ${gate.reason}`,
-          `Live Preview HTTP 200 verified at ${preview.url}`,
+          `Preview page${plan.python ? " and backend readiness" : ""} verified at ${preview.url}`,
         ],
       });
 
@@ -1352,6 +1157,7 @@ export class StudioRealExecutor {
       persist();
     } catch (error) {
       await this.stopPreview(snapshot.runId);
+      if (this.closed) return;
       snapshot.previewUrl = null;
       snapshot.previewPort = null;
       snapshot.status = "failed";
@@ -1587,19 +1393,13 @@ export class StudioRealExecutor {
     const active = this.previews.get(runId);
     if (!active) return;
     this.previews.delete(runId);
-    await new Promise<void>((resolveClose) => {
-      active.server.close(() => resolveClose());
-    });
+    await active.close();
   }
 
   public async close(): Promise<void> {
     this.closed = true;
-    const closeAll = Array.from(this.previews.values()).map(
-      (p) =>
-        new Promise<void>((resolveClose) => {
-          p.server.close(() => resolveClose());
-        }),
-    );
+    this.shutdown.abort();
+    const closeAll = Array.from(this.previews.values(), preview => preview.close());
     this.previews.clear();
     this.sessions.clear();
     this.backgroundTasks.clear();
