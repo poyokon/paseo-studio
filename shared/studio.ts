@@ -519,6 +519,7 @@ const tokenCounts = z.object({
 const sessionUsageSchema = tokenCounts.extend({ sessions:z.number(), reported:z.number() });
 export type SessionUsage = z.infer<typeof sessionUsageSchema>;
 const workerLogSchema = tokenCounts.extend({
+  cumulative: z.boolean(),
   instructions: z.string().nullable(),
   entries: z.array(z.object({
     kind:z.enum(["assistant","tool"]), text:z.string(), at:z.string(), status:z.string().optional(),

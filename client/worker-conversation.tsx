@@ -1,3 +1,4 @@
+import { usePaneSize } from "./ui/pane-size";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
@@ -8,9 +9,9 @@ import { Action, PaneHeading } from "./ui/primitives";
 import { ui, type Palette } from "./ui/tokens";
 import { SectionTitle } from "./thread-list";
 
-export function shortCount(value: number | null | undefined) {
+function tokenCount(value: number | null | undefined) {
   if (value == null) return "—";
-  return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value);
+  return value.toLocaleString("en-US");
 }
 
 const row = { flexDirection: "row" as const, alignItems: "center" as const, gap: ui.xs };
@@ -20,44 +21,65 @@ export function UsageRow({
   worker = false,
 }: {
   colors: Palette;
-  usage?: Pick<SessionUsage, "input" | "cached" | "output"> & Partial<SessionUsage>;
+  usage?: Pick<SessionUsage, "input" | "cached" | "output"> &
+    Partial<SessionUsage> & { cumulative?: boolean };
   worker?: boolean;
 }) {
   const c = useStudioCopy();
+  const size = usePaneSize();
   const partial = usage?.sessions != null && usage.reported !== usage.sessions;
-  const labels = c.zh ? ["入", "缓", "出"] : ["In", "Cache", "Out"];
+  const labels = c.zh ? ["输入", "其中缓存", "输出"] : ["Input", "Cached", "Output"];
   const counts = [usage?.input, usage?.cached, usage?.output];
-  const exact = counts.map((n) => (n == null ? "—" : n.toLocaleString())).join(" / ");
+  const exact = counts.map(tokenCount).join(" / ");
   return (
     <View
       style={{
         paddingHorizontal: ui.md,
-        paddingVertical: ui.sm,
+        paddingVertical: size.gap,
         gap: ui.xs,
         borderBottomWidth: ui.stroke,
         borderColor: colors.border,
       }}
     >
       <View style={row}>
-        <Icon name="ChartNoAxesColumn" size={14} color={colors.foregroundMuted} />
-        <Text style={{ color: colors.foregroundMuted, fontSize: 12, flexShrink: 1 }}>
-          {worker ? (c.zh ? "本次用量" : "Worker tokens") : c.zh ? "会话总计" : "Thread tokens"}
+        <Icon name="ChartNoAxesColumn" size={size.icon} color={colors.foregroundMuted} />
+        <Text style={{ color: colors.foregroundMuted, fontSize: size.caption, flexShrink: 1 }}>
+          {worker
+            ? usage?.cumulative === false && counts.some((n) => n != null)
+              ? c.zh
+                ? "仅最近调用"
+                : "Last call only"
+              : c.zh
+                ? "执行累计"
+                : "Worker total"
+            : c.zh
+              ? "会话总计"
+              : "Thread total"}
           {partial ? (c.zh ? " · 部分上报" : " · partial") : ""}
         </Text>
-        <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginLeft: "auto" }}>Token</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: size.caption, marginLeft: "auto" }}>
+          Token
+        </Text>
       </View>
       <View
         accessible
         accessibilityLabel={(c.zh ? "输入 / 缓存 / 输出 " : "Input / cached / output ") + exact}
-        style={[row, { justifyContent: "space-between", flexWrap: "wrap" }]}
+        style={[
+          row,
+          {
+            justifyContent: worker ? "flex-start" : "space-between",
+            gap: worker ? size.section : ui.xs,
+            flexWrap: "wrap",
+          },
+        ]}
       >
         {labels.map((label, i) => (
-          <View key={label} style={row}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{label}</Text>
+          <View key={label} style={{ alignItems: "flex-start", gap: ui.xs, minWidth: 0 }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: size.caption }}>{label}</Text>
             <Text
               style={{
                 fontWeight: "600",
-                fontSize: 12,
+                fontSize: size.body,
                 color: colors.foreground,
                 backgroundColor: colors.surface2,
                 borderRadius: ui.medium,
@@ -65,7 +87,7 @@ export function UsageRow({
                 paddingVertical: ui.xs,
               }}
             >
-              {shortCount(counts[i])}
+              {tokenCount(counts[i])}
             </Text>
           </View>
         ))}
@@ -85,6 +107,7 @@ export function WorkerList({
   onSelect: (id: string) => void;
 }) {
   const c = useStudioCopy();
+  const size = usePaneSize();
   return (
     <>
       <SectionTitle
@@ -94,7 +117,7 @@ export function WorkerList({
         count={tasks.length}
       />
       {tasks.length === 0 ? (
-        <Text style={{ padding: ui.sm, fontSize: 12, color: colors.foregroundMuted }}>
+        <Text style={{ padding: ui.sm, fontSize: size.caption, color: colors.foregroundMuted }}>
           {c.zh ? "暂无执行记录" : "No executions yet"}
         </Text>
       ) : null}
@@ -134,12 +157,14 @@ export function WorkerList({
 }
 
 export function WorkerConversation({
+  fill,
   task,
   spaceId,
   colors,
   onBack,
   onDetail,
 }: {
+  fill?: boolean;
   task: ThreadTask;
   spaceId: string;
   colors: Palette;
@@ -147,6 +172,7 @@ export function WorkerConversation({
   onDetail: () => void;
 }) {
   const c = useStudioCopy();
+  const size = usePaneSize();
   const read = useRpc(readWorkerLogRpc);
   const [log, setLog] = useState<WorkerLog>();
   const [failedAttempt, setFailedAttempt] = useState<number>();
@@ -174,8 +200,8 @@ export function WorkerConversation({
       clearTimeout(timer);
     };
   }, [active, spaceId, task.id, task.threadId, attempt, read]);
-  const muted = { fontSize: 12, color: colors.foregroundMuted };
-  const ink = { fontSize: 14, lineHeight: 22, color: colors.foreground };
+  const muted = { fontSize: size.caption, color: colors.foregroundMuted };
+  const ink = { fontSize: size.body, lineHeight: size.line, color: colors.foreground };
   const role = task.kind === "run" ? (c.zh ? "开发助手" : "Developer") : task.owner;
   const events = log?.entries ?? [];
   const clock = (s: string) =>
@@ -211,14 +237,14 @@ export function WorkerConversation({
       <UsageRow worker colors={colors} usage={log} />
       <ScrollView
         nestedScrollEnabled
-        style={{ maxHeight: 510 }}
-        contentContainerStyle={{ padding: ui.lg, gap: ui.lg }}
+        style={fill ? { flex: 1, minHeight: 0 } : { maxHeight: ui.embeddedTranscript }}
+        contentContainerStyle={{ padding: size.section, gap: size.section }}
       >
         <View
           style={{ gap: ui.xs, backgroundColor: colors.surface2, padding: ui.md, borderRadius: ui.medium }}
         >
           <View style={row}>
-            <Icon name="ClipboardList" size={14} color={colors.foregroundMuted} />
+            <Icon name="ClipboardList" size={size.icon} color={colors.foregroundMuted} />
             <Text style={muted}>
               {c.zh ? "任务要求" : "Assignment"} · {clock(task.startedAt)}
             </Text>
@@ -242,16 +268,19 @@ export function WorkerConversation({
         ) : null}
         {events.map((e, i) =>
           e.kind === "tool" ? (
-            <View key={i} style={[row, { gap: ui.sm }]}>
-              <Icon name="Wrench" size={15} color={colors.foregroundMuted} />
+            <View key={i} style={[row, { gap: size.gap, paddingVertical: ui.xs }]}>
+              <Icon name="Wrench" size={size.icon} color={colors.foregroundMuted} />
               <Text style={{ ...ink, flex: 1 }}>{e.text}</Text>
+              {e.status === "completed" ? (
+                <Icon name="CircleCheck" size={size.icon} color={colors.accent} />
+              ) : null}
               <Text style={muted}>{c.label(e.status ?? "")}</Text>
               <Text style={muted}>{clock(e.at)}</Text>
             </View>
           ) : (
             <View key={i} style={{ gap: ui.xs }}>
               <View style={row}>
-                <Icon name="Bot" size={15} color={colors.foregroundMuted} />
+                <Icon name="Bot" size={size.icon} color={colors.foregroundMuted} />
                 <Text style={muted}>
                   {role} · {clock(e.at)}
                 </Text>

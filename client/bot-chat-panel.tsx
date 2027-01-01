@@ -1,3 +1,4 @@
+import { usePaneSize } from "./ui/pane-size";
 import { conversationItems, TaskCard, TaskInspector } from "./task-inspector";
 import { WorkerList, UsageRow, WorkerConversation } from "./worker-conversation";
 import { ChatComposer, type Repo, type Send } from "./chat-composer";
@@ -104,6 +105,7 @@ export function BotChatPanel({
   fontSize,
 }: BotChatPanelProps) {
   const copy = useStudioCopy();
+  const size = usePaneSize();
   const [workerId, setWorkerId] = useState<string>();
   const [open, setOpen] = useState<boolean>();
   const [selected, setSelected] = useState<string>();
@@ -158,7 +160,7 @@ export function BotChatPanel({
     () => ({
       meta: {
         color: colors.foregroundMuted,
-        fontSize: fontSize?.sm ?? 12,
+        fontSize: Math.max(fontSize?.sm ?? 0, size.caption),
         marginBottom: 6,
       },
       row: {
@@ -182,7 +184,7 @@ export function BotChatPanel({
       },
       pillText: {
         color: colors.foreground,
-        fontSize: fontSize?.sm ?? 12,
+        fontSize: Math.max(fontSize?.sm ?? 0, size.caption),
       },
       input: {
         borderWidth: 1,
@@ -192,7 +194,7 @@ export function BotChatPanel({
         paddingVertical: 8,
         color: colors.foreground,
         backgroundColor: colors.surface0,
-        fontSize: fontSize?.base ?? 14,
+        fontSize: Math.max(fontSize?.base ?? 0, size.body),
         marginBottom: 8,
       },
       msgBox: {
@@ -216,14 +218,16 @@ export function BotChatPanel({
         fontSize: 12,
       },
       msgBody: {
-        lineHeight: 23,
+        lineHeight: size.line,
         color: colors.foreground,
-        fontSize: fontSize?.base ?? 14,
+        fontSize: Math.max(fontSize?.base ?? 0, size.body),
       },
     }),
-    [colors, fontSize, compact],
+    [colors, fontSize, compact, size],
   );
 
+  const fill = !compact && !embedded;
+  const grow = fill && !showManagement ? { flex: 1, minHeight: 0 } : { flexGrow: 1 };
   const conversation = (
     <>
       <PaneHeading
@@ -264,12 +268,12 @@ export function BotChatPanel({
           />
         ) : null}
       </PaneHeading>
-      <View style={{ padding: ui.md, flexGrow: 1 }}>
+      <View style={{ padding: ui.md, ...grow }}>
         {paused ? <Text style={styles.meta}>{copy.pausedReadOnly}</Text> : null}
         {bots.length === 0 ? (
           <Text style={styles.meta}>{copy.noBots}</Text>
         ) : (
-          <View style={{ flexGrow: 1 }}>
+          <View style={grow}>
             {showManagement ? (
               <View>
                 <View style={styles.row}>
@@ -326,7 +330,7 @@ export function BotChatPanel({
               </View>
             ) : null}
             {activeThread ? (
-              <View style={{ flexGrow: 1 }}>
+              <View style={grow}>
                 {activeThread.lastError ? (
                   <Text accessibilityRole="alert" style={styles.meta}>
                     {copy.error(activeThread.lastError)}
@@ -371,7 +375,12 @@ export function BotChatPanel({
                 <ScrollView
                   nestedScrollEnabled
                   ref={transcript}
-                  style={{ maxHeight: compact ? 300 : 464, flexGrow: 1, marginBottom: ui.sm }}
+                  style={{
+                    ...(fill && !showManagement
+                      ? grow
+                      : { maxHeight: compact ? ui.compactTranscript : ui.embeddedTranscript, flexGrow: 1 }),
+                    marginBottom: ui.sm,
+                  }}
                   contentContainerStyle={{
                     paddingVertical: compact ? ui.xs : ui.md,
                     gap: compact ? ui.xs : ui.sm,
@@ -548,6 +557,7 @@ export function BotChatPanel({
   );
   return (
     <Workspace
+      fill={fill}
       colors={colors}
       compact={!!compact}
       navigation={nav}
@@ -556,18 +566,27 @@ export function BotChatPanel({
         activeThread ? (
           <TaskInspector
             colors={colors}
+            fill={fill}
             tasks={scoped}
             selected={chosen}
             onSelect={focusTask}
-            onClose={() => setOpen(false)}
+            onClose={() => setOpen(compact ? undefined : false)}
           />
         ) : null
       }
     >
-      <View style={{ display: worker ? "none" : "flex", flexGrow: 1 }}>{conversation}</View>
+      <ScrollView
+        nestedScrollEnabled
+        scrollEnabled={showManagement}
+        style={{ display: worker ? "none" : "flex", ...(fill ? { flex: 1, minHeight: 0 } : { flexGrow: 1 }) }}
+        contentContainerStyle={grow}
+      >
+        {conversation}
+      </ScrollView>
       {worker && activeThread ? (
         <WorkerConversation
           key={worker.id}
+          fill={fill}
           task={worker}
           spaceId={activeThread.spaceId}
           colors={colors}

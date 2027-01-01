@@ -51,6 +51,7 @@ export interface BotMessageView {
 
 export interface BotChatSessionHandle {
   agentId: string;
+  cumulativeUsage?: ReturnType<typeof observeHandle>["cumulativeUsage"];
   lastUsage?: ReturnType<typeof observeHandle>["lastUsage"];
   readActivity?: ReturnType<typeof observeHandle>["readActivity"];
   waitForFinish: (timeoutMs?: number) => Promise<{

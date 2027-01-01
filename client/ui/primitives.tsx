@@ -1,3 +1,4 @@
+import { usePaneSize } from "./pane-size";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -26,6 +27,7 @@ export function Action({
   dense?: boolean;
   trailing?: string;
 }) {
+  const size = usePaneSize();
   const ink = disabled ? colors.foregroundMuted : primary ? colors.accentForeground : colors.foreground;
   return (
     <Pressable
@@ -36,7 +38,7 @@ export function Action({
       style={({ pressed }) => ({
         paddingHorizontal: dense ? ui.sm : ui.md,
         paddingVertical: dense ? ui.xs : ui.sm,
-        minHeight: ui.target,
+        minHeight: size.target,
         flexDirection: "row",
         alignItems: "center",
         gap: ui.sm,
@@ -47,20 +49,28 @@ export function Action({
       })}
     >
       {icon ? (
-        <Icon name={icon} size={dense ? 15 : 16} color={dense && !selected ? colors.foregroundMuted : ink} />
+        <Icon
+          name={icon}
+          size={dense ? size.icon : size.icon + 1}
+          color={selected || icon === "CircleCheck" ? colors.accent : dense ? colors.foregroundMuted : ink}
+        />
       ) : null}
       <View style={{ flexShrink: 1, flexGrow: trailing ? 1 : 0, minWidth: 0 }}>
         <Text
           numberOfLines={dense ? 2 : undefined}
-          style={{ fontSize: 14, fontWeight: selected || primary ? "600" : "400", color: ink }}
+          style={{ fontSize: size.body, fontWeight: selected || primary ? "600" : "400", color: ink }}
         >
           {label}
         </Text>
         {hint ? (
-          <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: ui.xs }}>{hint}</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: size.caption, marginTop: ui.xs }}>
+            {hint}
+          </Text>
         ) : null}
       </View>
-      {trailing ? <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{trailing}</Text> : null}
+      {trailing ? (
+        <Text style={{ fontSize: size.caption, color: colors.foregroundMuted }}>{trailing}</Text>
+      ) : null}
     </Pressable>
   );
 }
@@ -78,10 +88,11 @@ export function PaneHeading({
   icon: string;
   children?: ReactNode;
 }) {
+  const size = usePaneSize();
   return (
     <View
       style={{
-        minHeight: ui.header,
+        minHeight: size.header,
         paddingHorizontal: ui.md,
         paddingVertical: ui.xs,
         flexDirection: "row",
@@ -91,16 +102,19 @@ export function PaneHeading({
         borderBottomColor: colors.border,
       }}
     >
-      <Icon name={icon} size={17} color={colors.foreground} />
+      <Icon name={icon} size={size.icon + 2} color={colors.foreground} />
       <Text
         accessibilityRole="header"
         numberOfLines={2}
-        style={{ color: colors.foreground, fontSize: 16, flex: 1, fontWeight: "600" }}
+        style={{ color: colors.foreground, fontSize: size.title, flex: 1, fontWeight: "600" }}
       >
         {title}
       </Text>
       {detail ? (
-        <Text numberOfLines={1} style={{ maxWidth: "36%", color: colors.foregroundMuted, fontSize: 12 }}>
+        <Text
+          numberOfLines={1}
+          style={{ maxWidth: "36%", color: colors.foregroundMuted, fontSize: size.caption }}
+        >
           {detail}
         </Text>
       ) : null}

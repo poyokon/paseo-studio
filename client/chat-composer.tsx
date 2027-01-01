@@ -1,3 +1,4 @@
+import { usePaneSize } from "./ui/pane-size";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useRef, useState } from "react";
 import { ScrollView, Text, TextInput, View } from "react-native";
@@ -21,6 +22,7 @@ export function ChatComposer({
   onSend: Send;
 }) {
   const c = useStudioCopy();
+  const size = usePaneSize();
   const preview = useRpc(previewPlanningContextRpc);
   const [body, setBody] = useState("");
   const [open, setOpen] = useState(false);
@@ -49,8 +51,8 @@ export function ChatComposer({
     flexWrap: "wrap" as const,
     gap: ui.sm,
   };
-  const text = { fontSize: 14, color: colors.foreground };
-  const muted = { fontSize: 12, color: colors.foregroundMuted };
+  const text = { fontSize: size.body, color: colors.foreground };
+  const muted = { fontSize: size.caption, color: colors.foregroundMuted };
   const reset = () => {
     setSnapshot(undefined);
     setError("");

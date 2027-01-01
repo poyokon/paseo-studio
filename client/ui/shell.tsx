@@ -5,6 +5,7 @@ import { type Palette, ui } from "./tokens";
 export function Workspace({
   colors,
   compact,
+  fill = false,
   navigation,
   inspector,
   inspectorOpen,
@@ -12,6 +13,7 @@ export function Workspace({
 }: {
   colors: Palette;
   compact: boolean;
+  fill?: boolean;
   navigation: (stacked: boolean) => ReactNode;
   inspector?: ReactNode;
   inspectorOpen?: boolean;
@@ -22,6 +24,12 @@ export function Workspace({
   const wide = !compact && width >= ui.threePanes;
   const show = !!inspector && (inspectorOpen ?? wide);
   const focus = show && !wide;
+  const rail = show && wide ? ui.chatRail : ui.rail;
+  const railWidth = fill ? Math.min(ui.railMax, Math.max(rail, Math.round(width * ui.railFraction))) : rail;
+  const detailWidth = Math.min(
+    ui.inspectorMax,
+    Math.max(ui.inspector, Math.round(width * ui.inspectorFraction)),
+  );
   const pane = {
     borderWidth: ui.stroke,
     borderColor: colors.border,
@@ -33,20 +41,18 @@ export function Workspace({
   return (
     <View
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
-      style={{ flexDirection: stack ? "column" : "row", gap: ui.md }}
+      style={{
+        flexDirection: stack ? "column" : "row",
+        gap: ui.md,
+        ...(fill && !stack ? { flex: 1, minHeight: ui.minChatHeight } : {}),
+      }}
     >
-      <View
-        style={[
-          pane,
-          stack ? null : { width: show && wide ? ui.chatRail : ui.rail },
-          focus ? { display: "none" } : null,
-        ]}
-      >
+      <View style={[pane, stack ? null : { width: railWidth }, focus ? { display: "none" } : null]}>
         {navigation(stack)}
       </View>
       <View style={[pane, stack ? null : { flex: 1 }, focus ? { display: "none" } : null]}>{children}</View>
       {show ? (
-        <View style={[pane, wide ? { width: ui.inspector } : stack ? null : { flex: 1 }]}>{inspector}</View>
+        <View style={[pane, wide ? { width: detailWidth } : stack ? null : { flex: 1 }]}>{inspector}</View>
       ) : null}
     </View>
   );

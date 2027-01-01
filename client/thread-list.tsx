@@ -1,3 +1,4 @@
+import { usePaneSize } from "./ui/pane-size";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useState, type ReactNode } from "react";
 import { ScrollView, Text, View } from "react-native";
@@ -17,6 +18,7 @@ export function SectionTitle({
   count?: number;
   icon: string;
 }) {
+  const size = usePaneSize();
   return (
     <View
       style={{
@@ -24,20 +26,20 @@ export function SectionTitle({
         alignItems: "center",
         gap: ui.sm,
         paddingHorizontal: ui.sm,
-        marginTop: ui.sm,
+        marginTop: size.gap,
         marginBottom: ui.xs,
         minHeight: ui.xl,
       }}
     >
-      <Icon name={icon} size={15} color={colors.foregroundMuted} />
+      <Icon name={icon} size={size.icon} color={colors.foregroundMuted} />
       <Text
         accessibilityRole="header"
-        style={{ fontSize: 12, color: colors.foregroundMuted, flex: 1, fontWeight: "500" }}
+        style={{ fontSize: size.caption, color: colors.foregroundMuted, flex: 1, fontWeight: "500" }}
       >
         {title}
       </Text>
       {count !== undefined ? (
-        <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{count}</Text>
+        <Text style={{ fontSize: size.caption, color: colors.foregroundMuted }}>{count}</Text>
       ) : null}
     </View>
   );
@@ -83,7 +85,7 @@ export function ThreadList({
     else byBot.set(thread.botId, [thread]);
   }
   return (
-    <View>
+    <View style={compact ? undefined : { flex: 1, minHeight: 0 }}>
       <PaneHeading
         colors={colors}
         title={c.zh ? "会话列表" : "Conversations"}
@@ -103,7 +105,7 @@ export function ThreadList({
       {!compact || expanded ? (
         <ScrollView
           nestedScrollEnabled
-          style={{ maxHeight: compact ? 300 : 664 }}
+          style={compact ? { maxHeight: ui.compactTranscript } : { flex: 1, minHeight: 0 }}
           contentContainerStyle={{ paddingHorizontal: ui.sm, paddingBottom: ui.sm }}
         >
           {[...byBot].map(([id, group]) => (

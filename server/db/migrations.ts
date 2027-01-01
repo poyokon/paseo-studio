@@ -735,6 +735,15 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
     },
     down(db) { db.exec("DROP TABLE thread_sessions"); },
   },
+  {
+    version: 11,
+    name: "distinguish_call_from_session_usage",
+    up(db) {
+      // Older rows contain a last-call snapshot. Retain it for inspection only.
+      db.exec("ALTER TABLE thread_sessions ADD COLUMN is_cumulative INTEGER NOT NULL DEFAULT 0 CHECK(is_cumulative IN (0,1))");
+    },
+    down(db) { db.exec("ALTER TABLE thread_sessions DROP COLUMN is_cumulative"); },
+  },
 ];
 
 // SQLite cannot alter a CHECK constraint in place. Preserve ids, content,

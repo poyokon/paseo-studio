@@ -1,3 +1,4 @@
+import { codexTotals } from "./codex-totals";
 import type { PaseoAgentHandle } from "@getpaseo/client";
 import type { SessionUsage, WorkerLog } from "../../shared/studio";
 import type { StudioDatabase } from "../db/client";
@@ -7,6 +8,7 @@ type Event = WorkerLog["entries"][number];
 type Session = {
   agentId: string;
   lastUsage?: () => Meter | null;
+  cumulativeUsage?: () => Promise<Meter | undefined>;
   readActivity?: () => Promise<{ entries: Event[]; truncated: boolean; usage?: Meter }>;
   waitForFinish: (
     timeout?: number,
@@ -19,6 +21,7 @@ type Scope = { spaceId: string; threadId: string; key: string; worker: boolean; 
 export function observeHandle(handle: PaseoAgentHandle) {
   return {
     lastUsage: () => handle.lastUsage,
+    cumulativeUsage: () => codexTotals(handle.current()),
     readActivity: async () => {
       const page = await handle.timeline.refetch({
         direction: "tail",
@@ -70,7 +73,9 @@ export async function waitWithHistory(
       const page =
         worker && session.readActivity ? await session.readActivity().catch(() => undefined) : undefined;
       if (closed() || (!final && stopped)) return;
-      const usage = { ...session.lastUsage?.(), ...page?.usage };
+      const cumulative = await session.cumulativeUsage?.().catch(() => undefined);
+      if (closed() || (!final && stopped)) return;
+      const usage = cumulative ?? { ...session.lastUsage?.(), ...page?.usage };
       // Preserve the last successful timeline when only the final fetch fails.
       if (page) latest = page;
       const events = latest?.entries.slice() ?? [];
@@ -94,12 +99,13 @@ export async function waitWithHistory(
       db.db
         .prepare(
           `INSERT INTO thread_sessions
-        (space_id,thread_id,session_key,agent_id,input_tokens,cached_tokens,output_tokens,activity_json)
-        VALUES (?,?,?,?,?,?,?,?)
+        (space_id,thread_id,session_key,agent_id,input_tokens,cached_tokens,output_tokens,activity_json,is_cumulative)
+        VALUES (?,?,?,?,?,?,?,?,?)
         ON CONFLICT(space_id,thread_id,session_key) DO UPDATE SET
-        input_tokens=COALESCE(excluded.input_tokens,input_tokens),
-        cached_tokens=COALESCE(excluded.cached_tokens,cached_tokens),
-        output_tokens=COALESCE(excluded.output_tokens,output_tokens),
+        input_tokens=excluded.input_tokens,
+        cached_tokens=excluded.cached_tokens,
+        output_tokens=excluded.output_tokens,
+        is_cumulative=excluded.is_cumulative,
         activity_json=COALESCE(excluded.activity_json,activity_json)`,
         )
         .run(
@@ -113,6 +119,7 @@ export async function waitWithHistory(
           worker && (page || entries.length)
             ? JSON.stringify({ entries: entries.reverse(), truncated })
             : null,
+          cumulative ? 1 : 0,
         );
     } catch {
       /* Telemetry is optional, including during host shutdown. */
@@ -139,8 +146,10 @@ export function threadUsage(db: StudioDatabase, spaceId: string, threadId: strin
   db.assertSpaceWriteAuthority(spaceId);
   return db.db
     .prepare(
-      `SELECT SUM(input_tokens) AS input, SUM(cached_tokens) AS cached,
- SUM(output_tokens) AS output, COUNT(*) AS sessions, COUNT(CASE WHEN input_tokens IS NOT NULL AND cached_tokens IS NOT NULL AND output_tokens IS NOT NULL THEN 1 END) AS reported
+      `SELECT SUM(input_tokens) FILTER (WHERE is_cumulative=1) AS input,
+ SUM(cached_tokens) FILTER (WHERE is_cumulative=1) AS cached,
+ SUM(output_tokens) FILTER (WHERE is_cumulative=1) AS output,
+ COUNT(*) AS sessions, COUNT(CASE WHEN is_cumulative=1 AND input_tokens IS NOT NULL AND cached_tokens IS NOT NULL AND output_tokens IS NOT NULL THEN 1 END) AS reported
  FROM thread_sessions WHERE space_id=? AND thread_id=?`,
     )
     .get(spaceId, threadId) as unknown as SessionUsage;
@@ -153,7 +162,7 @@ export function readWorkerLog(
   db.assertSpaceWriteAuthority(spaceId);
   const row = db.db
     .prepare(
-      `SELECT s.activity_json, s.input_tokens AS input, s.cached_tokens AS cached,
+      `SELECT s.activity_json, s.is_cumulative, s.input_tokens AS input, s.cached_tokens AS cached,
  s.output_tokens AS output, d.instructions
  FROM thread_tasks t
  LEFT JOIN thread_sessions s ON s.space_id=t.space_id AND s.thread_id=t.thread_id AND s.session_key=?
@@ -163,6 +172,7 @@ export function readWorkerLog(
     .get(taskId, spaceId, threadId, taskId, taskId) as
     | {
         activity_json: string | null;
+        is_cumulative: number | null;
         input: number | null;
         cached: number | null;
         output: number | null;
@@ -171,5 +181,12 @@ export function readWorkerLog(
     | undefined;
   if (!row) throw Error("TASK_THREAD_MISMATCH");
   const log = row.activity_json ? JSON.parse(row.activity_json) : { entries: [], truncated: false };
-  return { ...log, input: row.input, cached: row.cached, output: row.output, instructions: row.instructions };
+  return {
+    ...log,
+    cumulative: row.is_cumulative === 1,
+    input: row.input,
+    cached: row.cached,
+    output: row.output,
+    instructions: row.instructions,
+  };
 }

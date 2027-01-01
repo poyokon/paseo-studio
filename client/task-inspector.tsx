@@ -1,3 +1,4 @@
+import { usePaneSize } from "./ui/pane-size";
 import { openExternalUrl } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useState, type ReactNode } from "react";
@@ -55,8 +56,14 @@ function stageLabel(stage: string, c: ReturnType<typeof useStudioCopy>, historic
   return c.label(stage);
 }
 const row = { flexDirection: "row" as const, alignItems: "center" as const, gap: ui.sm };
-const body = { fontSize: 14, lineHeight: 21, flexShrink: 1 };
-const small = { fontSize: 12, lineHeight: 18, flexShrink: 1 };
+function useTaskStyles() {
+  const size = usePaneSize();
+  return {
+    size,
+    body: { fontSize: size.body, lineHeight: size.line, flexShrink: 1 },
+    small: { fontSize: size.caption, lineHeight: size.captionLine, flexShrink: 1 },
+  };
+}
 type ItemProps = { task: ThreadTask; colors: Palette };
 export function TaskCard({
   task,
@@ -65,6 +72,7 @@ export function TaskCard({
   onSelect,
 }: ItemProps & { selected: boolean; onSelect: () => void }) {
   const c = useStudioCopy();
+  const { size, body, small } = useTaskStyles();
   const [expanded, setExpanded] = useState(false);
   const muted = { ...small, color: colors.foregroundMuted };
   const state = stageLabel(task.stage, c);
@@ -93,13 +101,13 @@ export function TaskCard({
           <Text style={{ ...body, color: colors.foreground, fontWeight: "600", flex: 1 }} numberOfLines={2}>
             {task.title}
           </Text>
-          <Icon name="PanelRight" color={colors.foregroundMuted} size={15} />
+          <Icon name="PanelRight" color={colors.foregroundMuted} size={size.icon} />
         </View>
         <View style={row}>
           <Text style={{ ...muted, flex: 1 }} numberOfLines={1}>
             {task.kind === "run" ? (c.zh ? "开发助手" : "Developer") : task.owner}
           </Text>
-          <Icon name={stageIcon(task.stage)} color={colors.foreground} size={14} />
+          <Icon name={stageIcon(task.stage)} color={colors.foreground} size={size.icon} />
           <Text style={{ ...small, color: colors.foreground }}>{state}</Text>
         </View>
       </Pressable>
@@ -111,13 +119,13 @@ export function TaskCard({
           row,
           {
             paddingHorizontal: ui.md,
-            minHeight: ui.target,
+            minHeight: size.target,
             borderTopWidth: ui.stroke,
             borderColor: colors.border,
           },
         ]}
       >
-        <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
+        <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={size.icon} color={colors.foregroundMuted} />
         <Text style={{ ...muted, flex: 1 }}>
           {expanded
             ? c.zh
@@ -159,10 +167,11 @@ function Section({
   colors: Palette;
   children: ReactNode;
 }) {
+  const { size, small } = useTaskStyles();
   return (
-    <View style={{ gap: ui.xs, borderTopWidth: ui.stroke, borderColor: colors.border, paddingTop: ui.sm }}>
+    <View style={{ gap: size.gap, borderTopWidth: ui.stroke, borderColor: colors.border, paddingTop: ui.sm }}>
       <View style={row}>
-        <Icon name={icon} size={15} color={colors.foregroundMuted} />
+        <Icon name={icon} size={size.icon} color={colors.foregroundMuted} />
         <Text style={{ ...small, color: colors.foregroundMuted, fontWeight: "600" }}>{title}</Text>
       </View>
       {children}
@@ -170,8 +179,9 @@ function Section({
   );
 }
 
-function Detail({ task, colors }: ItemProps) {
+function Detail({ task, colors, fill }: ItemProps & { fill?: boolean }) {
   const c = useStudioCopy();
+  const { size, body, small } = useTaskStyles();
   const [failed, setFailed] = useState(false);
   const ink = { ...body, color: colors.foreground };
   const muted = { ...small, color: colors.foregroundMuted };
@@ -181,13 +191,13 @@ function Detail({ task, colors }: ItemProps) {
     <>
       <ScrollView
         nestedScrollEnabled
-        style={{ maxHeight: 510 }}
-        contentContainerStyle={{ paddingHorizontal: ui.md, paddingVertical: ui.sm, gap: ui.sm }}
+        style={fill ? { flex: 1, minHeight: 0 } : { maxHeight: ui.embeddedTranscript }}
+        contentContainerStyle={{ paddingHorizontal: size.pad, paddingVertical: size.gap, gap: size.pad }}
       >
         <View style={{ gap: ui.sm }}>
           <Text style={{ ...ink, fontWeight: "600" }}>{task.title}</Text>
           <View style={row}>
-            <Icon name={isRun ? "Bot" : "UserRound"} size={15} color={colors.foregroundMuted} />
+            <Icon name={isRun ? "Bot" : "UserRound"} size={size.icon} color={colors.foregroundMuted} />
             <Text selectable style={muted}>
               {isRun ? (c.zh ? "开发助手 · " : "Developer · ") : ""}
               {task.owner}
@@ -204,7 +214,7 @@ function Detail({ task, colors }: ItemProps) {
                   name={
                     last ? stageIcon(step.stage) : task.steps[i + 1]?.stage === "failed" ? "Minus" : "Check"
                   }
-                  size={15}
+                  size={size.icon}
                   color={color}
                 />
                 <Text style={{ ...body, color, flex: 1, fontWeight: last ? "600" : "400" }}>
@@ -262,7 +272,7 @@ function Detail({ task, colors }: ItemProps) {
                           ? "CircleAlert"
                           : "Circle"
                     }
-                    size={14}
+                    size={size.icon}
                     color={colors.foreground}
                   />
                   <Text style={{ ...ink, flex: 1 }}>
@@ -325,6 +335,7 @@ function Detail({ task, colors }: ItemProps) {
 }
 
 export function TaskInspector({
+  fill,
   colors,
   tasks,
   selected,
@@ -332,12 +343,14 @@ export function TaskInspector({
   onClose,
 }: {
   colors: Palette;
+  fill?: boolean;
   tasks: readonly ThreadTask[];
   selected?: ThreadTask;
   onSelect: (id: string) => void;
   onClose: () => void;
 }) {
   const c = useStudioCopy();
+  const { body, small } = useTaskStyles();
   const index = selected ? tasks.indexOf(selected) : -1;
   return (
     <>
@@ -374,7 +387,7 @@ export function TaskInspector({
         </View>
       ) : null}
       {selected ? (
-        <Detail key={selected.id} task={selected} colors={colors} />
+        <Detail fill={fill} key={selected.id} task={selected} colors={colors} />
       ) : (
         <Text style={{ ...body, padding: ui.lg, color: colors.foregroundMuted }}>
           {c.zh

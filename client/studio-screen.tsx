@@ -6,6 +6,7 @@ import {
 } from "@getpaseo/plugin/client";
 import { Icon, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useStudioCopy, type StudioCopy } from "./language";
+import { PaneSize, paneSize } from "./ui/pane-size";
 import { useReducer, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import {
@@ -179,6 +180,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   const fetchDelegations = useRpc(listDelegationsRpc);
   const callReviewProposal = useRpc(reviewDraftProposalRpc);
 
+  const [chatBounds, setChatBounds] = useState({width:0,height:0});
   const [setup, setSetup] = useState<"space" | "bot" | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [activeSurface, setActiveSurface] = useState<StudioSurfaceId>("control_tower");
@@ -969,7 +971,11 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
   );
 
   return (
-    <ScrollView style={styles.root}>
+    <ScrollView
+      style={styles.root}
+      contentContainerStyle={activeSurface === "bot_chat" && !layout.compact
+        ? { flexGrow: 1, flexBasis: 0 } : undefined}
+    >
       <View style={styles.header}>
         <Icon name="FolderOpen" size={18} color={theme.colors.foregroundMuted} />
         <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { flexShrink: 1 }]}>
@@ -1158,7 +1164,11 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
       ) : null}
 
       {activeSurface === "bot_chat" && activeSpace ? (
-        <View>
+        <View
+          onLayout={({nativeEvent:{layout:{width,height}}}) => setChatBounds({width,height})}
+          style={layout.compact ? undefined : { flex: 1, minHeight: ui.minChatHeight }}
+        >
+          <PaneSize.Provider value={paneSize(chatBounds.width,chatBounds.height)}>
           <BotChatPanel
             key={JSON.stringify([activeSpace.id, selectedThreadId])}
             tasks={visibleActiveThread ? threadTasks : []}
@@ -1167,7 +1177,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             milestones={visibleOverview?.executionBaselineRevisionId && visibleActiveThread?.projectId === visibleOverview.projectId
               ? visibleOverview.milestones.filter((m) => m.status === "planned") : []}
             onRun={handleDispatchReal}
-            compact={layout.compact}
+            compact={layout.compact || (chatBounds.width > 0 && chatBounds.width < ui.split)}
             paused={activeSpace.paused}
             title={`${copy.bot_chat} · ${activeSpace.name}`}
             bots={visibleBots}
@@ -1183,6 +1193,7 @@ export function StudioWorkbenchScreen({ theme, layout }: PluginScreenProps) {
             colors={chatPanelColors}
             fontSize={theme.fontSize}
           />
+          </PaneSize.Provider>
         </View>
       ) : null}
 

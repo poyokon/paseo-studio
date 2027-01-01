@@ -49,15 +49,20 @@ it("combines the latest report per turn with worker usage only within the parent
   for (const inputTokens of [10, 12, 12])
     await waitWithHistory(
       db,
-      { ...session, lastUsage: () => ({ inputTokens, cachedInputTokens: 0, outputTokens: 3 }) },
+      { ...session, cumulativeUsage: async () => ({ inputTokens, cachedInputTokens: 0, outputTokens: 3 }) },
       100,
       scope,
     );
-  await waitWithHistory(db, { ...session, lastUsage: () => ({ inputTokens: 4, outputTokens: 1 }) }, 100, {
-    ...scope,
-    key: "turn",
-    worker: false,
-  });
+  await waitWithHistory(
+    db,
+    { ...session, cumulativeUsage: async () => ({ inputTokens: 4, outputTokens: 1 }) },
+    100,
+    {
+      ...scope,
+      key: "turn",
+      worker: false,
+    },
+  );
   expect(threadUsage(db, spaceId, threadId)).toEqual({
     sessions: 2,
     reported: 1,
@@ -74,6 +79,24 @@ it("combines the latest report per turn with worker usage only within the parent
   expect(threadUsage(db, spaceId, "sibling").sessions).toBe(0);
   expect(() => readWorkerLog(db, { ...logKey, threadId: "sibling" })).toThrow("TASK_THREAD_MISMATCH");
   expect(() => readWorkerLog(db, { ...logKey, spaceId: "other" })).toThrow("TASK_THREAD_MISMATCH");
+});
+it("uses cumulative reports for main and worker even when last calls are identical", async () => {
+  const turn = {
+    ...session,
+    lastUsage: () => ({ inputTokens: 2, cachedInputTokens: 1, outputTokens: 1 }),
+    cumulativeUsage: async () => ({ inputTokens: 16, cachedInputTokens: 8, outputTokens: 5 }),
+  };
+  await waitWithHistory(db, turn, 100, scope);
+  await waitWithHistory(db, turn, 100, scope);
+  await waitWithHistory(db, turn, 100, { ...scope, key: "user", worker: false });
+  expect(threadUsage(db, spaceId, threadId)).toEqual({
+    sessions: 2,
+    reported: 2,
+    input: 32,
+    cached: 16,
+    output: 10,
+  });
+  expect(readWorkerLog(db, logKey)).toMatchObject({ cumulative: true, input: 16, cached: 8, output: 5 });
 });
 it("keeps live tool events and the final answer when the last fetch fails", async () => {
   vi.useFakeTimers();
@@ -124,16 +147,25 @@ it("records only public assistant messages and tool names and status from the ma
   };
   const handle = observeHandle({
     id: "agent",
+    current: () => null,
     timeline: { refetch: async () => page },
   } as unknown as PaseoAgentHandle);
   await waitWithHistory(db, { ...session, ...handle }, 100, scope);
   expect(readWorkerLog(db, logKey)).toEqual({
     entries: [tool, { kind: "assistant", text: "Done", at }],
     truncated: true,
+    cumulative: false,
     input: 10,
     cached: null,
     output: null,
     instructions: "Check notes",
+  });
+  expect(threadUsage(db, spaceId, threadId)).toEqual({
+    sessions: 1,
+    reported: 0,
+    input: null,
+    cached: null,
+    output: null,
   });
   page.agentId = "different";
   await expect(handle.readActivity()).rejects.toThrow("WORKER_TIMELINE_UNAVAILABLE");
