@@ -9,7 +9,7 @@ export interface DraftProposalRecord {
   spaceId: string;
   projectId: string;
   docKind: ProjectDocKind;
-  source: "repo_drift" | "design_learning" | "human";
+  source: "repo_drift" | "design_learning" | "human" | "bot";
   sourceRef: string;
   proposedContent: string;
   proposedContentHash: string;
@@ -23,7 +23,7 @@ function createDraftProposal(
     spaceId: string;
     projectId: string;
     docKind: ProjectDocKind;
-    source: "repo_drift" | "design_learning" | "human";
+    source: "repo_drift" | "design_learning" | "human" | "bot";
     sourceRef: string;
     proposedContent: string;
   },
@@ -67,7 +67,7 @@ export function listDraftProposals(
     space_id: string;
     project_id: string;
     doc_kind: ProjectDocKind;
-    source: "repo_drift" | "design_learning" | "human";
+    source: "repo_drift" | "design_learning" | "human" | "bot";
     source_ref: string;
     proposed_content: string;
     proposed_content_hash: string;
@@ -90,7 +90,7 @@ export function listDraftProposals(
 }
 
 /**
- * Creates a pending human/co-creation draft proposal without mutating any frozen document.
+ * Creates a pending Bot co-creation draft proposal without mutating any frozen document.
  */
 export function submitCoCreationDraftProposal(
   studioDb: StudioDatabase,
@@ -107,10 +107,30 @@ export function submitCoCreationDraftProposal(
     spaceId: input.spaceId,
     projectId: input.projectId,
     docKind: input.docKind,
-    source: "human",
+    source: "bot",
     sourceRef: input.sourceRef,
     proposedContent: input.proposedContent,
   });
+}
+
+export function readPendingProposal(
+  studioDb: StudioDatabase,
+  input: { spaceId: string; projectId: string; proposalId: string },
+) {
+  studioDb.assertSpaceWriteAuthority(input.spaceId);
+  const row = studioDb.db.prepare(
+    `SELECT doc_kind, proposed_content, proposed_content_hash, status
+       FROM project_doc_draft_proposals
+      WHERE space_id = ? AND project_id = ? AND id = ?`,
+  ).get(input.spaceId, input.projectId, input.proposalId) as
+    | { doc_kind: ProjectDocKind; proposed_content: string; proposed_content_hash: string; status: string }
+    | undefined;
+  if (!row) throw new Error("DRAFT_PROPOSAL_NOT_FOUND");
+  if (row.status !== "pending") throw new Error("DRAFT_PROPOSAL_NOT_PENDING");
+  if (sha256Hex(row.proposed_content) !== row.proposed_content_hash) {
+    throw new Error("PROPOSAL_CONTENT_CHANGED");
+  }
+  return { kind: row.doc_kind, content: row.proposed_content, hash: row.proposed_content_hash };
 }
 
 /**
@@ -124,6 +144,7 @@ export function reviewDraftProposal(
     projectId: string;
     proposalId: string;
     decision: "accept" | "reject";
+    expectedContentHash: string;
     targetDocId?: string;
     nowIso?: string;
   },
@@ -136,22 +157,8 @@ export function reviewDraftProposal(
   assertSpaceOperational(studioDb, input.spaceId);
 
   return studioDb.transaction(() => {
-    const row = studioDb.db
-      .prepare(
-        `SELECT id, doc_kind, proposed_content, status
-         FROM project_doc_draft_proposals
-         WHERE space_id = ? AND project_id = ? AND id = ?`,
-      )
-      .get(input.spaceId, input.projectId, input.proposalId) as
-      | { id: string; doc_kind: ProjectDocKind; proposed_content: string; status: string }
-      | undefined;
-
-    if (!row) {
-      throw new Error(`DRAFT_PROPOSAL_NOT_FOUND:${input.proposalId}`);
-    }
-    if (row.status !== "pending") {
-      throw new Error(`DRAFT_PROPOSAL_NOT_PENDING:${row.status}`);
-    }
+    const proposal = readPendingProposal(studioDb, input);
+    if (input.expectedContentHash !== proposal.hash) throw new Error("PROPOSAL_CONTENT_CHANGED");
 
     const nextStatus = input.decision === "accept" ? "accepted" : "rejected";
     studioDb.db
@@ -171,13 +178,13 @@ export function reviewDraftProposal(
       };
     }
 
-    const docId = input.targetDocId?.trim() || `doc-${row.doc_kind}`;
+    const docId = input.targetDocId?.trim() || `doc-${proposal.kind}`;
     const created = createDraftDocumentVersion(studioDb, {
       id: docId,
       spaceId: input.spaceId,
       projectId: input.projectId,
-      kind: row.doc_kind,
-      content: row.proposed_content,
+      kind: proposal.kind,
+      content: proposal.content,
       nowIso: input.nowIso,
     });
 

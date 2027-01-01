@@ -673,7 +673,46 @@ export const STUDIO_MIGRATIONS: readonly Migration[] = [
       db.exec("DROP TABLE IF EXISTS bot_thread_sessions;");
     },
   },
+  {
+    version: 8,
+    name: "bot_proposal_source",
+    up(db) { updateProposalSources(db, true); },
+    down(db) { updateProposalSources(db, false); },
+  },
 ];
+
+// SQLite cannot alter a CHECK constraint in place. Preserve ids, content,
+// hashes, review decisions and timestamps on upgrades and downgrades.
+function updateProposalSources(db: DatabaseSync, includeBot: boolean) {
+  const source = includeBot
+    ? `CASE WHEN source = 'human' AND EXISTS (
+         SELECT 1 FROM bot_threads t WHERE t.space_id = p.space_id
+           AND t.project_id = p.project_id AND p.source_ref = 'bot-thread:' || t.id
+       ) THEN 'bot' ELSE source END`
+    : "CASE WHEN source = 'bot' THEN 'human' ELSE source END";
+  db.exec(`
+    CREATE TABLE proposals_next (
+          id TEXT NOT NULL,
+          space_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          doc_kind TEXT NOT NULL CHECK (doc_kind IN ('overview', 'architecture', 'adr', 'lint_contract', 'acceptance')),
+          source TEXT NOT NULL CHECK (source IN ('repo_drift', 'design_learning', 'human'${includeBot ? ", 'bot'" : ""})),
+          source_ref TEXT NOT NULL,
+          proposed_content TEXT NOT NULL,
+          proposed_content_hash TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'rejected')),
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (space_id, id),
+          FOREIGN KEY (space_id, project_id) REFERENCES projects(space_id, id) ON DELETE CASCADE
+        );
+    INSERT INTO proposals_next
+      SELECT id, space_id, project_id, doc_kind, ${source}, source_ref,
+             proposed_content, proposed_content_hash, status, created_at
+        FROM project_doc_draft_proposals p;
+    DROP TABLE project_doc_draft_proposals;
+    ALTER TABLE proposals_next RENAME TO project_doc_draft_proposals;
+  `);
+}
 
 function ensureMigrationsTable(db: DatabaseSync): void {
   db.exec(`
