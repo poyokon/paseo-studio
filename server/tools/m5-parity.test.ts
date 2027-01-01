@@ -7,7 +7,7 @@ import { StudioDatabase } from "../db/client";
 import { listDraftProposals } from "../projects/docs-sync";
 import { createProject } from "../projects/service";
 import { SafePluginUpdater } from "../runtime/updater";
-import { createSpace } from "../spaces/service";
+import { createSpace, setSpacePaused } from "../spaces/service";
 import {
   adoptDesignAssetIntoProject,
   createDesignAsset,
@@ -34,11 +34,21 @@ import {
 } from "./personal-tools";
 
 describe("M5: Full 32-feature parity tools, spaceScope isolation, decoupled assist, and safe updater", () => {
-  it("enforces Todo spaceScope isolation, no implicit execution on assign, and expired delete token rejection (#10)", () => {
+  it("enforces Todo spaceScope isolation, paused-space write blocking, no implicit execution on assign, and expired delete token rejection (#10)", () => {
     const studioDb = new StudioDatabase({ dbPath: ":memory:", hostId: "host-1" });
     try {
+      createSpace(studioDb, { id: "space-1", slug: "space-1", name: "Space 1", isolationMode: "logical", defaultProfile: "solo_autonomous" });
+      createSpace(studioDb, { id: "space-2", slug: "space-2", name: "Space 2", isolationMode: "logical", defaultProfile: "solo_autonomous" });
       createTodo(studioDb, { id: "t-s1", spaceScope: "space-1", title: "Space 1 Private Todo" });
       createTodo(studioDb, { id: "t-s2", spaceScope: "space-2", title: "Space 2 Private Todo" });
+
+      // Pausing space-1 blocks space-1 Todo writes while space-2 and global_personal remain operational.
+      setSpacePaused(studioDb, { spaceId: "space-1", paused: true });
+      expect(() =>
+        createTodo(studioDb, { id: "t-blocked", spaceScope: "space-1", title: "Blocked" }),
+      ).toThrow("SPACE_PAUSED");
+      createTodo(studioDb, { id: "t-global", spaceScope: "global_personal", title: "Personal Todo" });
+      setSpacePaused(studioDb, { spaceId: "space-1", paused: false });
 
       // Cross-space isolation on universal tools.
       expect(listScopedTodos(studioDb, "space-1").map((t) => t.id)).toEqual(["t-s1"]);
@@ -86,6 +96,7 @@ describe("M5: Full 32-feature parity tools, spaceScope isolation, decoupled assi
   it("decouples Outline from Next Prompt, protects user titles, orders bookmarks, and keeps sidebar read vs approval distinct (#01/#02/#22/#23/#24)", () => {
     const studioDb = new StudioDatabase({ dbPath: ":memory:", hostId: "host-1" });
     try {
+      createSpace(studioDb, { id: "space-1", slug: "space-1", name: "Space 1", isolationMode: "logical", defaultProfile: "solo_autonomous" });
       savePromptBookmark(studioDb, { id: "bm-2", spaceScope: "global_personal", label: "Second", promptText: "B", sortOrder: 2 });
       savePromptBookmark(studioDb, { id: "bm-1", spaceScope: "global_personal", label: "First", promptText: "A", sortOrder: 1 });
       expect(listPromptBookmarks(studioDb, "global_personal").map((b) => b.id)).toEqual(["bm-1", "bm-2"]);

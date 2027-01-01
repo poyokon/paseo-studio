@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { StudioDatabase } from "../db/client";
+import { assertSpaceOperational } from "../spaces/service";
 
 export type SpaceScope = "global_personal" | string;
+
+function assertScopeWritable(studioDb: StudioDatabase, spaceScope: SpaceScope): void {
+  if (spaceScope !== "global_personal") {
+    assertSpaceOperational(studioDb, spaceScope);
+  }
+}
 
 export interface StudioTodoRecord {
   id: string;
@@ -31,6 +38,7 @@ export function createTodo(
     nowIso?: string;
   },
 ): StudioTodoRecord {
+  assertScopeWritable(studioDb, input.spaceScope);
   const now = input.nowIso ?? new Date().toISOString();
   studioDb.db
     .prepare(
@@ -68,6 +76,7 @@ export function assignTodo(
   studioDb: StudioDatabase,
   params: { spaceScope: SpaceScope; todoId: string; assigneeBotId: string; nowIso?: string },
 ): { updated: boolean; executionStarted: false } {
+  assertScopeWritable(studioDb, params.spaceScope);
   const now = params.nowIso ?? new Date().toISOString();
   const res = studioDb.db
     .prepare(
@@ -163,6 +172,7 @@ export function savePromptBookmark(
   studioDb: StudioDatabase,
   input: { id: string; spaceScope: SpaceScope; label: string; promptText: string; sortOrder: number },
 ): void {
+  assertScopeWritable(studioDb, input.spaceScope);
   studioDb.db
     .prepare(
       `INSERT INTO prompt_bookmarks (id, space_scope, label, prompt_text, sort_order, updated_at)
@@ -225,6 +235,7 @@ export function upsertSessionOutline(
   if (!input.assistSettings.outlineEnabled) {
     return { saved: false, reason: "OUTLINE_DISABLED" };
   }
+  assertScopeWritable(studioDb, input.spaceScope);
   studioDb.db
     .prepare(
       `INSERT INTO session_outlines (id, space_scope, thread_id, chapters_json, notes_json, updated_at)

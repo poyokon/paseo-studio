@@ -184,9 +184,19 @@ export const readSpaceOverviewRpc = defineRpc({
     spaceId: z.string().min(1),
   }),
   output: z.object({
+    projectId: z.string().nullable(),
     projectTitle: z.string(),
     latestRevisionId: z.string().nullable(),
     executionBaselineRevisionId: z.string().nullable(),
+    milestones: z.array(
+      z.object({
+        id: z.string(),
+        seq: z.number().int(),
+        title: z.string(),
+        status: z.string(),
+        previewManifestHash: z.string().nullable(),
+      }),
+    ),
     documents: z.array(
       z.object({
         id: z.string(),
@@ -196,9 +206,105 @@ export const readSpaceOverviewRpc = defineRpc({
         contentPreview: z.string(),
       }),
     ),
+    todos: z.array(
+      z.object({
+        id: z.string(),
+        title: z.string(),
+        status: z.string(),
+      }),
+    ),
     pendingDraftProposalCount: z.number().int().nonnegative(),
     openAlertCount: z.number().int().nonnegative(),
     activeWorktreeCount: z.number().int().nonnegative(),
+  }),
+});
+
+export const toggleSpacePausedRpc = defineRpc({
+  name: "studio.spaces.set_paused",
+  input: z.object({
+    spaceId: z.string().min(1),
+    paused: z.boolean(),
+  }),
+  output: spaceSummarySchema,
+});
+
+export const createProjectRpc = defineRpc({
+  name: "studio.projects.create",
+  input: z.object({
+    id: z.string().min(1),
+    spaceId: z.string().min(1),
+    title: z.string().min(1),
+    mode: z.enum(["project", "fast_hotfix"]).default("project"),
+  }),
+  output: z.object({
+    id: z.string(),
+    spaceId: z.string(),
+    title: z.string(),
+    phase: z.string(),
+  }),
+});
+
+export const saveDraftDocRpc = defineRpc({
+  name: "studio.docs.save_draft",
+  input: z.object({
+    id: z.string().min(1),
+    spaceId: z.string().min(1),
+    projectId: z.string().min(1),
+    kind: z.enum(["overview", "architecture", "adr", "lint_contract", "acceptance"]),
+    content: z.string().min(1),
+  }),
+  output: z.object({
+    id: z.string(),
+    version: z.number().int(),
+    status: z.string(),
+    contentHash: z.string(),
+  }),
+});
+
+export const freezeRevisionRpc = defineRpc({
+  name: "studio.revisions.freeze",
+  input: z.object({
+    revisionId: z.string().min(1),
+    spaceId: z.string().min(1),
+    projectId: z.string().min(1),
+    revisionKind: revisionKindSchema,
+    milestoneTitle: z.string().min(1).default("Milestone 1"),
+    issueTitle: z.string().min(1).default("Core Deliverable"),
+    frozenBy: z.string().min(1).default("studio-operator"),
+  }),
+  output: z.object({
+    revisionId: z.string(),
+    revisionSeq: z.number().int(),
+    executionBaselineChanged: z.boolean(),
+  }),
+});
+
+export const runMilestoneCheckAndBriefRpc = defineRpc({
+  name: "studio.execution.check_and_brief",
+  input: z.object({
+    spaceId: z.string().min(1),
+    projectId: z.string().min(1),
+    milestoneId: z.string().min(1),
+    authorityUserId: z.string().min(1).default("studio-operator"),
+  }),
+  output: z.object({
+    briefId: z.string(),
+    candidateManifestHash: z.string(),
+    passed: z.boolean(),
+  }),
+});
+
+export const createSpaceTodoRpc = defineRpc({
+  name: "studio.todos.create",
+  input: z.object({
+    id: z.string().min(1),
+    spaceId: z.string().min(1),
+    title: z.string().min(1),
+  }),
+  output: z.object({
+    id: z.string(),
+    title: z.string(),
+    status: z.string(),
   }),
 });
 
